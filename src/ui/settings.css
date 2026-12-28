@@ -1,0 +1,47 @@
+  :root { color-scheme: light dark; --ink:#1d2025; --paper:#f5f6f8; --panel:#ffffff; --edge:#dbe0e6; --soft:#6b7480; --brand:#3563e9; --alert:#b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --ink:#e8ebef; --paper:#14171b; --panel:#1f2329; --edge:#343b45; --soft:#9ba5b1; --brand:#7ea2ff; --alert:#ff8f86; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.55 system-ui, "Microsoft YaHei", sans-serif; }
+  header { padding: 14px 20px 0; }
+  h1 { margin: 0 0 4px; font-size: 20px; }
+  #meta { font-size: 12px; color: var(--soft); word-break: break-all; }
+  nav { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 20px 0; }
+  nav button { border: 1px solid var(--edge); border-radius: 8px; background: var(--panel); color: var(--ink); padding: 6px 12px; cursor: pointer; }
+  nav button.active { border-color: var(--brand); color: var(--brand); font-weight: 600; }
+  main { padding: 14px 20px 40px; }
+  section { display: none; }
+  section.active { display: block; }
+  .card { border: 1px solid var(--edge); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; background: var(--panel); }
+  .card h2 { margin: 0 0 10px; font-size: 15px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+  label.field { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 150px; font-size: 12px; color: var(--soft); }
+  input, select, textarea { font: inherit; color: var(--ink); background: var(--paper); border: 1px solid var(--edge); border-radius: 6px; padding: 6px 8px; }
+  textarea { width: 100%; resize: vertical; }
+  button.go { border: 1px solid var(--brand); border-radius: 6px; background: var(--brand); color: #fff; padding: 6px 12px; cursor: pointer; }
+  button.flat { border: 1px solid var(--edge); border-radius: 6px; background: var(--panel); color: var(--ink); padding: 6px 10px; cursor: pointer; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 6px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--edge); }
+  .muted { font-size: 12px; color: var(--soft); }
+  .chip { display: inline-block; border: 1px solid var(--edge); border-radius: 999px; padding: 1px 8px; margin-right: 6px; font-size: 12px; }
+  .chip.on { border-color: var(--brand); color: var(--brand); }
+  pre { white-space: pre-wrap; word-break: break-word; background: var(--paper); border-radius: 6px; padding: 8px; max-height: 380px; overflow: auto; }
+  .mood-summary { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 10px; }
+  .mood-lead { flex: 1; min-width: 96px; border: 1px solid var(--edge); border-radius: 8px; padding: 6px 10px; font-size: 12px; color: var(--soft); }
+  .mood-lead b { display: block; margin-top: 2px; font-size: 14px; color: var(--ink); }
+  .mood-groups { display: flex; flex-direction: column; }
+  .mood-group { display: flex; gap: 12px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--edge); }
+  .mood-group:first-child { border-top: none; padding-top: 0; }
+  .mood-group-name { flex: 0 0 48px; width: 48px; font-size: 12px; color: var(--soft); padding-top: 2px; }
+  .mood-rows { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .mood-row { display: flex; align-items: center; gap: 8px; height: 20px; }
+  .mood-name { flex: 0 0 36px; width: 36px; font-size: 12px; color: var(--soft); }
+  .mood-name.on { color: var(--ink); font-weight: 600; }
+  .mood-track { flex: 0 0 160px; width: 160px; height: 8px; border: 1px solid var(--edge); border-radius: 4px; overflow: hidden; background: var(--paper); }
+  .mood-fill { display: block; height: 100%; background: var(--ink); opacity: .35; }
+  .mood-fill.on { opacity: .85; }
+  .mood-val { flex: 0 0 32px; width: 32px; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--soft); }
+  .mood-val.on { color: var(--ink); font-weight: 600; }
+  details.mood-more summary { cursor: pointer; font-size: 15px; font-weight: 600; }
+  .mood-more-body { margin-top: 10px; }
+  #toast { position: fixed; right: 16px; bottom: 16px; display: none; max-width: 60vw; background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; padding: 8px 12px; }
+  #toast.bad { border-color: var(--alert); color: var(--alert); }

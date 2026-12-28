@@ -1,0 +1,7 @@
+# 鲸鱼工具箱（dsh-whale-toolkit）bundle patch 定义。
+# 安装/启用由 DSH 的 Plugins 页（plugin_manager install_bundle）完成，
+# 或把下面这段手动并进 profile 的 cordis.patch.yml。
+# 可配置项与默认值见 README.md。
+- insert:
+    - id: guizhou
+      name: dsh-whale-toolkit

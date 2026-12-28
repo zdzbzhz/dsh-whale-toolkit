@@ -1,0 +1,55 @@
+{
+  "name": "dsh-whale-toolkit",
+  "version": "0.1.0",
+  "description": "「鲸鱼工具箱」— 本地优先的人格核心 + 分层记忆 + 跨会话回忆 + 情绪（后台尺子）+ 编排增强（多子代理协作任务板/互审）+ 并行会话窗口（DSH 插件）",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "src",
+    "locale",
+    "docs",
+    "scripts",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.5",
+    "dsh": ">=0.2.1-rc.2"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "slots"
+      ],
+      "external": [
+        "react"
+      ]
+    },
+    "compatibility": {
+      "dshReleases": {
+        "0.2.2-rc.5": "compatible"
+      },
+      "node": ">=22.5"
+    }
+  },
+  "scripts": {
+    "test": "node --test",
+    "validate-tools": "node scripts/validate-tools.mjs",
+    "migrate-config": "node scripts/migrate-config.mjs"
+  },
+  "license": "MIT",
+  "author": "醒梦"
+}

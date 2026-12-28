@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Guizhou — persona, layered memory, cross-session recall and mood",
+    "description": "Local-first persona cards, layered memory (SQLite + Markdown), cross-session recall injection and a background mood meter, with a DSH panel and a standalone localhost settings page.",
+    "detail": "docs/DETAIL.md"
+  }
+}

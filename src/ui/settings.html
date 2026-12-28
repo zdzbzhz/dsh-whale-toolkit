@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>鲸鱼工具箱 · 设置</title>
+<link rel="stylesheet" href="settings.css">
+</head>
+<body>
+<header>
+  <h1>鲸鱼工具箱</h1>
+  <div id="meta">正在加载…</div>
+</header>
+<nav id="tabs">
+  <button data-tab="status" class="active">状态</button>
+  <button data-tab="persona">人格核心</button>
+  <button data-tab="memory">记忆</button>
+  <button data-tab="mood">情绪</button>
+  <button data-tab="modules">模块</button>
+  <button data-tab="settings">参数</button>
+  <button data-tab="recall">召回测试</button>
+</nav>
+<main>
+  <section id="tab-status" class="active">
+    <div class="card"><h2>概况</h2><div id="status-body" class="muted">…</div></div>
+    <div class="card"><h2>各模块</h2><div id="status-modules"></div></div>
+    <div class="card"><h2>维护</h2>
+      <div class="row"><button class="go" id="btn-backup">立即备份数据库</button><button class="flat" id="btn-upd-check">检查更新</button><button class="flat" id="btn-upd-run">执行更新（按配置）</button></div>
+      <pre id="upd-out" class="muted" style="display:none"></pre>
+    </div>
+  </section>
+
+  <section id="tab-persona">
+    <div class="card">
+      <h2>人格核心</h2>
+      <div class="row">
+        <label class="field">卡<select id="card-list"></select></label>
+        <button class="flat" id="card-new">新建</button>
+        <button class="flat" id="card-reload">重载</button>
+        <button class="go" id="card-default">设为默认卡</button>
+      </div>
+      <div class="row"><label class="field">名称<input id="card-name" placeholder="显示名"></label><label class="field">id<input id="card-id" placeholder="新建时可改"></label></div>
+      <label class="field">正文（Markdown）<textarea id="card-body" rows="16"></textarea></label>
+      <label class="field">修改说明<input id="card-note" placeholder="本次改了什么"></label>
+      <div class="row"><button class="go" id="card-save">保存（version +1）</button><span class="muted" id="card-info"></span></div>
+      <div id="card-history" class="muted"></div>
+    </div>
+    <div class="card">
+      <h2>按会话 / 工作区选卡</h2>
+      <div class="row">
+        <label class="field">scope<select id="sel-scope"><option value="default">default</option><option value="session">session:&lt;会话 id&gt;</option><option value="workspace">workspace:&lt;路径&gt;</option></select></label>
+        <label class="field">会话 id 或工作区路径<input id="sel-target" placeholder="仅 session:/workspace: 填"></label>
+        <label class="field">卡<select id="sel-card"></select></label>
+      </div>
+      <div class="row"><button class="go" id="sel-save">设置</button><button class="flat" id="sel-clear">恢复默认（删掉该 scope 的选择）</button></div>
+      <div class="row"><label class="field">工作区（自动列表）<select id="ws-select"></select></label></div>
+      <div id="choices" class="muted"></div>
+    </div>
+  </section>
+
+  <section id="tab-memory">
+    <div class="card"><h2>记忆热度</h2><div id="usage-out" class="muted">…</div></div>
+    <div class="card"><h2>逐会话记忆总开关</h2><div id="mem-sessions-out" class="muted">…</div></div>
+    <div class="card">
+      <h2>检索 / 列表</h2>
+      <div class="row">
+        <label class="field">owner<input id="mem-owner" placeholder="local"></label>
+        <label class="field">搜索（留空=列表）<input id="mem-q" placeholder="关键词"></label>
+        <label class="field">topic（可选）<input id="mem-topic" placeholder="称呼 / 偏好 …"></label>
+        <label class="field">包含已取代/已归档<select id="mem-all"><option value="0">否</option><option value="1">是</option></select></label>
+      </div>
+      <div class="row"><button class="go" id="mem-search">查询</button><button class="flat" id="mem-expand">模型扩词</button><button class="flat" id="mem-embed">建向量索引</button><span class="muted" id="mem-topics"></span></div>
+      <div id="mem-list"></div>
+    </div>
+    <div class="card">
+      <h2>写一条</h2>
+      <div class="row"><label class="field">topic<input id="mem-new-topic" value="general"></label><label class="field">key（可选）<input id="mem-new-key"></label></div>
+      <label class="field">正文<textarea id="mem-new-text" rows="3"></textarea></label>
+      <div class="row"><button class="go" id="mem-add">写入</button><span class="muted">同 key / 相似文本会自动取代旧条目</span></div>
+    </div>
+    <div class="card">
+      <h2>显式取代</h2>
+      <div class="row"><label class="field">旧条目 id<input id="mem-sup-id" placeholder="mem_…"></label></div>
+      <label class="field">新说法<textarea id="mem-sup-text" rows="2"></textarea></label>
+      <div class="row"><button class="go" id="mem-sup">取代</button></div>
+    </div>
+    <div class="card">
+      <h2>现在（now.md） / 常驻核心（core.md）</h2>
+      <label class="field">now.md<textarea id="now-text" rows="4"></textarea></label>
+      <div class="row"><button class="go" id="now-save">保存 now.md</button><span class="muted" id="now-info"></span></div>
+      <label class="field">core.md（每轮注入）<textarea id="core-text" rows="10"></textarea></label>
+      <div class="row"><button class="go" id="core-save">保存 core.md</button></div>
+      <div class="row"><label class="field">追加小节<input id="core-section" placeholder="硬规矩"></label></div>
+      <label class="field">追加内容<textarea id="core-append" rows="2"></textarea></label>
+      <div class="row"><button class="flat" id="core-add">追加</button><button class="flat" id="core-reload">重读 core</button></div>
+    </div>
+    <div class="card">
+      <h2>旧档案导入（扫描 → 勾选改写）</h2>
+      <div class="row"><label class="field">目录（.md/.txt）<input id="arch-dir" placeholder="档案目录"></label><button class="flat" id="arch-scan">扫描</button></div>
+      <div id="arch-list" class="muted"></div>
+      <div class="row"><label class="field">写入 topic<input id="arch-topic" value="archive"></label><label class="field">方式<select id="arch-mode"><option value="auto">auto</option><option value="llm">llm</option><option value="direct">direct</option></select></label><button class="go" id="arch-apply">改写并写入</button></div>
+      <pre id="arch-out" class="muted" style="display:none"></pre>
+    </div>
+  </section>
+
+  <section id="tab-mood">
+    <div class="card">
+      <h2>情绪（只在后台当尺子；数值不进提示词 / 人格核心 / core.md / 静态前缀）</h2>
+      <div class="row">
+        <label class="field">owner<input id="mood-owner" placeholder="local"></label>
+        <label class="field">总开关<select id="mood-enabled"><option value="true">开</option><option value="false">关</option></select></label>
+        <button class="go" id="mood-switch">保存开关</button>
+        <button class="flat" id="mood-refresh">刷新</button>
+        <span class="muted" id="mood-info"></span>
+      </div>
+      <div id="mood-summary" class="mood-summary"></div>
+      <div id="mood-body">…</div>
+      <div class="muted" id="mood-behavior"></div>
+    </div>
+    <div class="card"><h2>最近事件</h2><div id="mood-events" class="muted">…</div></div>
+    <details class="card mood-more">
+      <summary>手调</summary>
+      <div class="mood-more-body">
+        <div class="row">
+          <label class="field">情绪<select id="mood-set-emo"></select></label>
+          <label class="field">数值（0–10）<input id="mood-set-val" type="number" min="0" max="10" step="0.1" value="0"></label>
+          <button class="go" id="mood-set-btn">设数值</button>
+        </div>
+        <div class="row">
+          <label class="field">精力档<select id="mood-set-energy"><option value="精神">精神</option><option value="一般">一般</option><option value="困">困</option></select></label>
+          <button class="flat" id="mood-energy-btn">设精力</button>
+          <button class="flat" id="mood-sleep-btn">记一次睡觉</button>
+        </div>
+      </div>
+    </details>
+    <details class="card mood-more">
+      <summary>记一件事（手工补记）</summary>
+      <div class="mood-more-body">
+        <div class="row">
+          <label class="field">主情绪<select id="mood-ev-emo"></select></label>
+          <label class="field">强度<select id="mood-ev-int"><option value="small">小事</option><option value="big">大事</option></select></label>
+          <label class="field">场景<select id="mood-ev-cue"></select></label>
+        </div>
+        <label class="field">发生了什么（最好带原话）<textarea id="mood-ev-text" rows="2"></textarea></label>
+        <label class="field">来由<textarea id="mood-ev-reason" rows="2"></textarea></label>
+        <div class="row"><button class="go" id="mood-ev-btn">记下</button><button class="flat" id="mood-coax-btn">被哄 / 被解释</button></div>
+      </div>
+    </details>
+    <details class="card mood-more">
+      <summary>历史曲线</summary>
+      <div id="mood-history" class="muted mood-more-body">…</div>
+    </details>
+  </section>
+
+  <section id="tab-modules"><div class="card"><h2>内部模块</h2><div id="modules-body" class="muted">…</div></div></section>
+
+  <section id="tab-settings">
+    <div class="card"><h2>运行参数（写 dataDir/config.json）</h2><div id="settings-body"></div>
+      <div class="row"><button class="go" id="settings-save">保存参数</button><span class="muted">dataDir / 端口改动需重启</span></div>
+    </div>
+  </section>
+
+  <section id="tab-recall">
+    <div class="card">
+      <h2>召回测试（只读检索，不注入）</h2>
+      <div class="row">
+        <label class="field">owner<input id="rec-owner" placeholder="local"></label>
+        <label class="field">查询<textarea id="rec-q" rows="2"></textarea></label>
+        <label class="field">条数<input id="rec-limit" type="number" value="5" min="1" max="20"></label>
+      </div>
+      <div class="row"><button class="go" id="rec-go">检索</button></div>
+      <div id="rec-out"></div>
+    </div>
+    <div class="card"><h2>召回轨迹</h2><div class="row"><button class="flat" id="traces-refresh">刷新轨迹</button></div><div id="traces-out" class="muted"></div></div>
+  </section>
+</main>
+<div id="toast"></div>
+<script src="settings.js"></script>
+</body>
+</html>

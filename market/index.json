@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "title": {
+    "en": "Whale Toolkit Index",
+    "zh": "鲸鱼工具箱索引"
+  },
+  "plugins": [
+    {
+      "name": "dsh-whale-toolkit",
+      "title": {
+        "en": "Whale Toolkit",
+        "zh": "鲸鱼工具箱"
+      },
+      "description": {
+        "en": "Persona core, layered memory, cross-session recall, mood, multi-agent orchestration and a parallel-session window for DeepSeek Harness.",
+        "zh": "给 DeepSeek Harness 的人格核心、分层记忆、跨会话回忆、情绪、编排增强与并行会话窗口。"
+      },
+      "icon": "https://raw.githubusercontent.com/zdzbzhz/dsh-whale-toolkit/05947cfeb5d1f1006bfb944637adac43c2422d0d/icon.svg",
+      "author": "醒梦",
+      "homepage": "https://github.com/zdzbzhz/dsh-whale-toolkit",
+      "repository": {
+        "url": "https://github.com/zdzbzhz/dsh-whale-toolkit"
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1798440512,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/zdzbzhz/dsh-whale-toolkit",
+            "commit": "05947cfeb5d1f1006bfb944637adac43c2422d0d"
+          },
+          "engines": {
+            "dsh": ">=0.2.1-rc.2"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "鲸鱼工具箱 — 人格核心、分层记忆、跨会话回忆与情绪",
+    "description": "本地优先的人格核心、分层记忆（SQLite + Markdown）、跨会话回忆注入与情绪（后台尺子）；自带 DSH 面板与独立本机设置页。",
+    "detail": "docs/DETAIL.md"
+  }
+}
