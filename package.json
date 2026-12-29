@@ -1,6 +1,6 @@
 {
   "name": "dsh-whale-toolkit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "「鲸鱼工具箱」— 本地优先的人格核心 + 分层记忆 + 跨会话回忆 + 情绪（后台尺子）+ 编排增强（多子代理协作任务板/互审）+ 并行会话窗口（DSH 插件）",
   "type": "module",
   "main": "index.js",
@@ -16,6 +16,7 @@
     "src",
     "locale",
     "docs",
+    "modules",
     "scripts",
     "cordis.patch.yml",
     "icon.svg",

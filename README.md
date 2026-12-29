@@ -1,4 +1,4 @@
-# 鲸鱼工具箱（dsh-whale-toolkit）v0.1.0
+# 鲸鱼工具箱（dsh-whale-toolkit）v0.1.1
 
 
 「鲸鱼工具箱」是一个本地优先的 DSH 插件：**人格核心 + 分层记忆 + 跨会话回忆注入 + 情绪（后台尺子）**，并带一个管理面板（DSH 设置页签 + 独立本机页）。
@@ -49,6 +49,7 @@ src/
 client.js                 DSH Web 客户端：设置页签、插件配置页、会话标题栏切卡器、并行会话窗口（群聊式：子代理进度/回复按时间流 + 直接发言）
 scripts/                  回填、导入/迁移、读回对照、schema 校验
 docs/                     DETAIL.md、EMOTION.md、ONEBOT_MOOD.md（发送层对接）、ORCHESTRATION.md（0.2 编排增强）、PARALLEL.md（并行会话窗口）
+modules/                  可复制给子代理读的示例模块（drawing.md：画画模块示例）
 test/                     139 个测试（node:test）：128 条原有（含 13 条审查修复回归 + 3 条发送层对接 + 14 条编排增强）+ 11 条并行会话（parallel.test.mjs）
 ```
 
@@ -164,6 +165,14 @@ test/                     139 个测试（node:test）：128 条原有（含 13 
 ## 内置模块（11 个）
 
 `storage`（必需）→ `persona` / `session` / `retrieval` / `memory`（提供 memory + archive）/ `recall`（提供 recall + traces）/ `tools` / `mood` / `auto-memory` / `selfupdate` / `orchestration`（0.2 编排增强，提供 orchestration）。停用不删数据；依赖被停用时拒绝启动。模块开关写 `config.json` 的 `modules.<id>.enabled` 与 `module` 表。
+
+## 模块怎么用
+
+`modules/` 目录放的是**给人/子代理读的示例模块**（目前有 `modules/drawing.md`，画画模块示例）。
+
+- 装在插件里：`modules/` 随插件目录一起分发，不需要注册工具、改配置或装依赖；不会被自动加载。
+- 怎么用：把对应的 md **复制出来**（或直接让子代理读插件目录里的这个路径）交给子代理/新会话当流程说明书即可；`drawing.md` 开头写明了「这是示例模块，照着改成你自己的角色/图」，里面的示例角色、目录、后端地址都要换成你自己的。
+- 模块只靠 Markdown 驱动：不写数据库、不调用模型、不改变插件行为。
 
 ## 0.2 编排增强（多个子代理并行写码 + 共享任务板 + 互审）
 
