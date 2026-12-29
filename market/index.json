@@ -23,12 +23,12 @@
       },
       "versions": [
         {
-          "version": "0.1.0",
-          "publishTimestamp": 1798440512,
+          "version": "0.1.1",
+          "publishTimestamp": 1798518051,
           "source": {
             "type": "git",
             "url": "https://github.com/zdzbzhz/dsh-whale-toolkit",
-            "commit": "facc25c05d560fcbd45d57db29a313fee4e11a5e"
+            "commit": "23242e778a9c88f7bb18810be203477f70a68620"
           },
           "engines": {
             "dsh": ">=0.2.1-rc.2"
