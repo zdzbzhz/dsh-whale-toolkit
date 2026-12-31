@@ -4,14 +4,12 @@
  * 支持：去重 / 同 key 或相似取代 / 删除墓碑 / 过期归档 / 热度 / 压缩恢复 / 可选向量 / LLM 扩词与提炼。
  */
 import path from 'node:path';
-import fs from 'node:fs';
-import { ensureDir, atomicWrite, readText, safeName, exists } from '../util/fsx.js';
+import { ensureDir, safeName } from '../util/fsx.js';
 import { newId } from '../util/misc.js';
-import { normalizeSpace, uniqueTerms, bigramSet, jaccard, sha1, snippetOf, truncate, fmtTime, todayKey } from '../util/text.js';
+import { bigramSet, jaccard, sha1 } from '../util/text.js';
 import { replacePronoun } from './person.js';
-import { cosine } from './embeddings.js';
 
-import { DEFAULTS, parseJsonObject, metaOf, relatedOf, itemFromRow, tombstoneFromRow } from './memory-helpers.js';
+import { DEFAULTS, metaOf, tombstoneFromRow } from './memory-helpers.js';
 import { storeMethods } from './memory-store.js';
 import { markdownMethods } from './memory-markdown.js';
 import { rankMethods } from './memory-rank.js';
@@ -34,6 +32,7 @@ export class MemoryService {
     this.llmConfig = {};
     this.person = null;
     this.embedder = null;
+    this.vecWarm = null;
     this.moodSignal = null;
     if (!this.readOnly) ensureDir(this.root);
     if (this.readOnly) {
@@ -47,6 +46,8 @@ export class MemoryService {
         'appendCore',
         'setNow',
         'bumpUsage',
+        'bumpUsageMany',
+        'bumpUsageRow',
         'writeUsageFile',
         'rebuildTopicFile',
         'archiveStale',
@@ -142,6 +143,7 @@ export class MemoryService {
     const exact = active.find((r) => metaOf(r).hash === hash);
     if (exact && !replaces) {
       this.db.run('UPDATE memory_item SET updated_at = ?, score = score + 0.2 WHERE id = ?', now, exact.id);
+      this.warmVectors([norm]);
       return { id: exact.id, action: 'unchanged', reason: 'exact' };
     }
 
@@ -207,6 +209,8 @@ export class MemoryService {
     });
     this.rebuildTopicFile(owner, topicName);
     this.emitChanged(owner, topicName, { id, action: supersededId ? 'superseded' : 'inserted', supersedes: supersededId });
+    // 新写入/改写的文本：提前预热它的向量（不等到查询时才现算）
+    this.warmVectors([norm]);
     return supersededId ? { id, action: 'superseded', supersedes: supersededId, reason } : { id, action: 'inserted', reason: null };
   }
 
@@ -246,6 +250,7 @@ export class MemoryService {
     if (!norm) throw new Error('memory supersede: 新 text 不能为空');
     if (sha1(norm) === sha1(old.text)) {
       this.db.run('UPDATE memory_item SET updated_at = ? WHERE id = ?', Date.now(), old.id);
+      this.warmVectors([norm]);
       return { id: old.id, action: 'unchanged', reason: 'same-text' };
     }
     return this.remember({ ownerId: old.owner_id, topic: old.topic, key: old.key, text: norm, source, importance, layer: old.layer, replaces: old.id });
@@ -317,6 +322,7 @@ export class MemoryService {
       : this.db.all('SELECT id, owner_id, topic, text FROM memory_item WHERE deleted_at IS NULL');
     let changed = 0;
     const touched = new Set();
+    const changedTexts = [];
     for (const row of rows) {
       const next = replacePronoun(row.text, from, to);
       if (next === row.text) continue;
@@ -324,13 +330,27 @@ export class MemoryService {
       const meta = { ...currentMeta, hash: sha1(next) };
       this.db.run('UPDATE memory_item SET text = ?, meta = ?, updated_at = ? WHERE id = ?', next, JSON.stringify(meta), Date.now(), row.id);
       touched.add(`${row.owner_id}\u0000${row.topic}`);
+      changedTexts.push(next);
       changed += 1;
     }
     for (const key of touched) {
       const [ownerId, topic] = key.split('\u0000');
       this.rebuildTopicFile(ownerId, topic);
     }
+    if (changedTexts.length) this.warmVectors(changedTexts);
     return { changed, topics: touched.size };
+  }
+
+  /** 把文本交给 recall 的 truth.warmTexts 提前预热向量（没挂钩/没开真向量时静默跳过）。 */
+  warmVectors(texts) {
+    if (typeof this.vecWarm !== 'function') return false;
+    const list = (Array.isArray(texts) ? texts : [texts]).map((t) => String(t ?? '')).filter((t) => t.trim());
+    if (list.length === 0) return false;
+    try {
+      return this.vecWarm(list) !== false;
+    } catch {
+      return false;
+    }
   }
 
 }

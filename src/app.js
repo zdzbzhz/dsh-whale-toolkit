@@ -16,6 +16,7 @@ import { createSettingsServer } from './ui/settings-server.js';
 import { registerDshRoutes } from './ui/dsh-routes.js';
 import { Blocklist } from './services/blocklist.js';
 import { createEmbedder } from './services/embeddings.js';
+import { featureNameOf } from './features.js';
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VERSION = '0.5.1';
@@ -171,8 +172,21 @@ export class GuizhouApp {
     const entry = this.registry.list().find((m) => m.id === id);
     if (!entry) throw new Error(`没有模块 ${id}`);
     if (entry.required) throw new Error(`模块 ${id} 是必需的，不能停用`);
+    if (enabled) {
+      const missing = (entry.dependsOn ?? []).filter((dep) => !this.registry.isStarted(dep));
+      if (missing.length) {
+        throw new Error(
+          `不能开启「${featureNameOf(id)}」：它依赖的「${missing.map(featureNameOf).join('、')}」还没开，先把依赖打开再试。`,
+        );
+      }
+    }
     if (enabled) this.registry.enable(id);
     else this.registry.disable(id);
+    // 跨会话回忆持有 memory 引用（不声明硬依赖）：记忆开关变化时同步换掉，关掉后读回不再出记忆块
+    if (id === 'memory') {
+      const recall = this.get('recall');
+      if (recall && 'memory' in recall) recall.memory = this.get('memory') || null;
+    }
     persistModuleEnabled(this.dataDir, id, enabled);
     this.config.modules[id] = { ...(this.config.modules[id] ?? {}), enabled: !!enabled };
     this.logger.info(`[guizhou] 模块 ${id} 已${enabled ? '启用' : '停用'}`);
@@ -189,10 +203,11 @@ export class GuizhouApp {
     sync('memory', cfg.memory ?? {});
     sync('session', cfg.session ?? {});
     sync('retrieval', { ...(cfg.retrieval ?? {}), halfLifeDays: cfg.recall?.halfLifeDays, timeFloor: cfg.recall?.timeFloor });
-    sync('recall', cfg.recall ?? {});
+    sync('recall', { ...(cfg.recall ?? {}), truth: cfg.memory?.truth !== false, truthMaxChars: cfg.memory?.truthMaxChars ?? 800 });
     sync('autoMemory', cfg.autoMemory ?? {});
     sync('mood', cfg.mood ?? {});
     sync('selfUpdate', cfg.selfUpdate ?? {});
+    sync('pet', cfg.pet ?? {});
     try {
       this.get('mood')?.refresh?.();
     } catch {
@@ -232,6 +247,8 @@ export class GuizhouApp {
         auto.llm = buildCall(900);
         auto.llmConfig = llmCfg;
       }
+      const moodAuto = this.get('mood')?.autoJudge;
+      if (moodAuto) moodAuto.llm = buildCall(220);
     }
     if (this._ownerConfig) {
       this._ownerConfig.ownerId = cfg.ownerId;
@@ -242,6 +259,12 @@ export class GuizhouApp {
       this.registry.moduleConfigRoot = moduleConfigRoot(cfg);
       this.registry.ownerConfig = this.ownerConfig();
       this.registry.appConfig = cfg;
+    }
+    // 通知依赖「配置保存即生效」的服务（主题索引挂载位置、工具注册表等）重新同步
+    try {
+      if (typeof this.bus?.emit === 'function') this.bus.emit('config/changed', {});
+    } catch (error) {
+      this.logger.warn(`[guizhou] config/changed 通知失败: ${error?.message ?? error}`);
     }
   }
 
@@ -265,6 +288,7 @@ export class GuizhouApp {
       out.recovered = this.recovered ? path.basename(this.recovered) : null;
       out.quarantined = !!this.quarantined;
       out.recallRuntime = this.get('recall')?.runtime ? { ...this.get('recall').runtime } : null;
+      out.pet = this.get('pet')?.status?.() ?? null;
     } catch (error) {
       out.error = String(error?.message ?? error);
     }

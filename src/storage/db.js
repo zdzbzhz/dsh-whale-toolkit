@@ -118,10 +118,12 @@ CREATE TABLE IF NOT EXISTS memory_trace (
   query TEXT,
   items TEXT,
   status TEXT NOT NULL DEFAULT 'assembled',
+  sentences TEXT,
   created_at INTEGER NOT NULL,
   consumed_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS trace_owner ON memory_trace(owner_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS trace_session ON memory_trace(session_id, kind, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS auto_quota (
   owner_id TEXT NOT NULL,
@@ -301,6 +303,7 @@ export function openDatabase(file, { readOnly = false } = {}) {
       raw.exec('PRAGMA busy_timeout = 4000;');
       raw.exec(DDL);
       addColumnIfMissing(raw, 'memory_item', 'related', 'TEXT');
+      addColumnIfMissing(raw, 'memory_trace', 'sentences', 'TEXT');
       addColumnIfMissing(raw, 'memory_item', 'deleted_at', 'INTEGER');
       addColumnIfMissing(raw, 'memory_item', 'deleted_reason', 'TEXT');
       if (!Number(readMetaRow(raw, 'schema_version') ?? 0)) writeMetaRow(raw, 'schema_version', String(SCHEMA_VERSION));

@@ -18,9 +18,13 @@
  *   node scripts/patch-onebot-mood.mjs --onebot <dsh-onebot-qq 目录>            # 看计划（dry-run）
  *   node scripts/patch-onebot-mood.mjs --onebot <dsh-onebot-qq 目录> --apply    # 写入（先备份）
  *   node scripts/patch-onebot-mood.mjs --onebot <dsh-onebot-qq 目录> --revert   # 用备份还原并删 helper
+ *   node scripts/patch-onebot-mood.mjs --detect                                # 自动找本机 dsh-onebot-qq（只读，不写）
+ *   node scripts/patch-onebot-mood.mjs --print helper|snippet                  # 打印现成片段（不写任何文件）
  * 可加 --dry-run 与 --revert 一起看计划。可重复跑（幂等，带标记识别）。
+ * 不给 --onebot 又没给 --revert/--print 时：先打印自动检测到的候选目录，再按用法退出（不写任何文件）。
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const argv = process.argv.slice(2);
@@ -31,24 +35,67 @@ const opt = (name, fallback = null) => {
 const dryRun = !argv.includes('--apply') || argv.includes('--dry-run');
 const revert = argv.includes('--revert');
 const onebot = opt('--onebot', '');
-
-if (!onebot) {
-  console.error('用法：node scripts/patch-onebot-mood.mjs --onebot <dsh-onebot-qq 插件目录> [--dry-run | --apply | --revert]');
-  process.exit(2);
-}
-const root = path.resolve(onebot);
-const outbound = path.join(root, 'lib', 'outbound.js');
-const helper = path.join(root, 'lib', 'guizhou-mood.js');
-const backup = `${outbound}.bak-guizhou-mood`;
-if (!fs.existsSync(outbound)) {
-  console.error(`找不到 ${outbound}；请确认 --onebot 指向 dsh-onebot-qq 的安装目录`);
-  process.exit(2);
-}
+const printMode = opt('--print', '');
+const detectMode = argv.includes('--detect');
 
 const MARK_START = '/* guizhou-mood-patch:start */';
 const MARK_END = '/* guizhou-mood-patch:end */';
 const EMOJI_MARK = '/* guizhou-mood-patch:emoji */';
 const IMPORT_LINE = "import { readGuizhouMoodBehavior, applyGuizhouEmoji } from './guizhou-mood.js';";
+const USAGE = '用法：node scripts/patch-onebot-mood.mjs --onebot <dsh-onebot-qq 插件目录> [--dry-run | --apply | --revert] [--detect] [--print helper|snippet]';
+
+/** 自动找本机 dsh-onebot-qq 安装目录（只读探测，不写任何文件）。 */
+function detectCandidates() {
+  const home = String(process.env.DSH_HOME || '').trim() || path.join(os.homedir(), '.dsh');
+  const found = [];
+  const push = (dir) => {
+    try {
+      if (!dir) return;
+      const abs = path.resolve(dir);
+      if (!found.includes(abs) && fs.existsSync(path.join(abs, 'lib', 'outbound.js'))) found.push(abs);
+    } catch {
+      /* ignore */
+    }
+  };
+  const list = (dir) => {
+    try {
+      return fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+    } catch {
+      return [];
+    }
+  };
+  const profiles = path.join(home, 'profiles');
+  for (const profile of list(profiles)) {
+    const nm = path.join(profiles, profile, 'node_modules');
+    push(path.join(nm, 'dsh-onebot-qq'));
+    for (const scope of list(nm)) {
+      if (scope.startsWith('@')) push(path.join(nm, scope, 'dsh-onebot-qq'));
+    }
+  }
+  push(path.join(home, 'node_modules', 'dsh-onebot-qq'));
+  push(path.join(process.cwd(), 'node_modules', 'dsh-onebot-qq'));
+  return found.map((dir) => {
+    let version = '';
+    try {
+      version = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version || '';
+    } catch {
+      /* ignore */
+    }
+    let outboundText = '';
+    try {
+      outboundText = fs.readFileSync(path.join(dir, 'lib', 'outbound.js'), 'utf8');
+    } catch {
+      /* ignore */
+    }
+    return {
+      dir,
+      version,
+      patched: outboundText.includes(MARK_START) && outboundText.includes(EMOJI_MARK),
+      helper: fs.existsSync(path.join(dir, 'lib', 'guizhou-mood.js')),
+      backup: fs.existsSync(path.join(dir, 'lib', 'outbound.js.bak-guizhou-mood')),
+    };
+  });
+}
 
 function helperSource() {
   return `/**
@@ -108,26 +155,9 @@ export function allowGuizhouProactive(behavior) {
 `;
 }
 
-function patchSource(raw) {
-  if (raw.includes(MARK_START) && raw.includes(EMOJI_MARK)) {
-    return { text: raw, changed: false, notes: ['already-patched'] };
-  }
-  let text = raw;
-  const notes = [];
-
-  if (!text.includes(IMPORT_LINE)) {
-    const importRe = /^import .*;\s*$/m;
-    const m = importRe.exec(text);
-    if (!m) return { error: 'outbound.js 里没找到 ES import 行（结构不同），请按 docs/ONEBOT_MOOD.md 手动接入' };
-    text = text.slice(0, m.index + m[0].length) + '\n' + IMPORT_LINE + text.slice(m.index + m[0].length);
-    notes.push('import');
-  }
-
-  const splitRe = /^([ \t]*)const split = normalizeReplySplit\(this\.ctx\.config\.replySplit\);\s*$/m;
-  const sm = splitRe.exec(text);
-  if (!sm) return { error: 'outbound.js 里没找到 normalizeReplySplit 这行（结构不同），请按 docs/ONEBOT_MOOD.md 手动接入' };
-  const indent = sm[1];
-  const block = [
+/** 生成要给 outbound.js 插入的那段（读 behavior.json → 覆盖 split 六项）。 */
+function splitBlockLines(indent) {
+  return [
     `${indent}${MARK_START}`,
     `${indent}const __gzMood = readGuizhouMoodBehavior();`,
     `${indent}const __gzMoodEmoji = __gzMood ? __gzMood.emoji : 1;`,
@@ -141,18 +171,113 @@ function patchSource(raw) {
     `${indent}    if (Number.isFinite(Number(__r.firstDelayMs))) split.firstDelayMs = Math.max(0, Number(__r.firstDelayMs));`,
     `${indent}}`,
     `${indent}${MARK_END}`,
+  ];
+}
+
+const EMOJI_TARGET = "const text = applyGuizhouEmoji(bubble.replace(/\\[\\[\\s*sticker\\s*[:：]\\s*[^\\]]*\\]\\]/gi, '').trim(), __gzMoodEmoji, textCount);";
+
+/** 现成的可粘贴片段（给「结构不同、想手动接」的使用者直接照搬，不用去读脚本源码）。 */
+function snippetText() {
+  return [
+    '/* ===== 鲸鱼工具箱情绪 → dsh-onebot-qq 发送层：现成片段（scripts/patch-onebot-mood.mjs --print snippet） ===== */',
+    '',
+    '/* 1) outbound.js 顶部（已有的 import 之后）加一行： */',
+    IMPORT_LINE,
+    '',
+    '/* 2) const split = normalizeReplySplit(this.ctx.config.replySplit); 这一行之后插入： */',
+    ...splitBlockLines('    '),
+    '',
+    '/* 3) 把发每个文字气泡前的：',
+    ' *      const text = bubble.replace(/\\[\\[\\s*sticker\\s*[:：]\\s*[^\\]]*\\]\\]/gi, \'\').trim();',
+    ' *   换成（保持原缩进，__gzMoodEmoji 来自第 2 步）： */',
+    EMOJI_TARGET,
+    '',
+    '/* 4) 在 <onebot>/lib/guizhou-mood.js 写入 helper（用 --print helper 直接输出原文，或 --onebot <目录> --apply 自动写）。 */',
+    '/* 5) proactive：需要主动开口的地方 import { allowGuizhouProactive } from "./guizhou-mood.js"; 先判断再发，见 docs/ONEBOT_MOOD.md。 */',
+    '',
   ].join('\n');
-  text = text.slice(0, sm.index) + block + '\n' + text.slice(sm.index);
-  notes.push('split-block');
+}
 
-  const textRe = /^([ \t]*)const text = (bubble\.replace\(.*\)\.trim\(\));\s*$/m;
-  const tm = textRe.exec(text);
-  if (!tm) return { error: 'outbound.js 里没找到文字气泡的 const text = bubble.replace(...).trim(); 行，请按 docs/ONEBOT_MOOD.md 手动接入 emoji' };
-  const replacement = `${tm[1]}${EMOJI_MARK} const text = applyGuizhouEmoji(${tm[2]}, __gzMoodEmoji, textCount);`;
-  text = text.slice(0, tm.index) + replacement + text.slice(tm.index + tm[0].length);
-  notes.push('emoji');
+if (printMode) {
+  if (printMode === 'helper') {
+    process.stdout.write(helperSource());
+  } else if (printMode === 'snippet') {
+    process.stdout.write(snippetText());
+  } else {
+    console.error('--print 只支持 helper 或 snippet');
+    process.exit(2);
+  }
+  process.exit(0);
+}
 
-  return { text, changed: true, notes };
+if (detectMode) {
+  const candidates = detectCandidates();
+  console.log(JSON.stringify({ candidates, hint: candidates.length ? '确认目录后加 --onebot <目录>（默认 dry-run，--apply 才写）' : '没找到 dsh-onebot-qq：用 --onebot <插件目录> 指定' }, null, 2));
+  process.exit(0);
+}
+
+if (!onebot) {
+  const candidates = detectCandidates();
+  console.error(USAGE);
+  if (candidates.length) {
+    console.error('本机找到的 dsh-onebot-qq（只读探测）：');
+    for (const c of candidates) console.error(`  ${c.dir}  v${c.version || '?'}  patched=${c.patched}  helper=${c.helper}`);
+    console.error('可直接把上面某个目录传给 --onebot。');
+  } else {
+    console.error('本机没自动找到 dsh-onebot-qq，请用 --onebot <插件目录> 指定。');
+  }
+  process.exit(2);
+}
+const root = path.resolve(onebot);
+const outbound = path.join(root, 'lib', 'outbound.js');
+const helper = path.join(root, 'lib', 'guizhou-mood.js');
+const backup = `${outbound}.bak-guizhou-mood`;
+if (!fs.existsSync(outbound)) {
+  console.error(`找不到 ${outbound}；请确认 --onebot 指向 dsh-onebot-qq 的安装目录`);
+  process.exit(2);
+}
+
+function patchSource(raw) {
+  let text = raw;
+  const notes = [];
+  const hasImport = text.includes(IMPORT_LINE);
+  const hasStart = text.includes(MARK_START);
+  const hasEmoji = text.includes(EMOJI_MARK);
+  if (hasImport && hasStart && hasEmoji) return { text: raw, changed: false, notes: ['already-patched'] };
+
+  if (!hasImport) {
+    const importRe = /^import .*;\s*$/m;
+    const m = importRe.exec(text);
+    if (!m) return { error: 'outbound.js 里没找到 ES import 行（结构不同），请用 --print snippet 拿现成片段，按 docs/ONEBOT_MOOD.md 手动接入' };
+    text = text.slice(0, m.index + m[0].length) + '\n' + IMPORT_LINE + text.slice(m.index + m[0].length);
+    notes.push('import');
+  }
+
+  if (!hasStart) {
+    const splitRe = /^([ \t]*)const split = normalizeReplySplit\(this\.ctx\.config\.replySplit\);\s*$/m;
+    const sm = splitRe.exec(text);
+    if (!sm) return { error: 'outbound.js 里没找到 normalizeReplySplit 这行（结构不同），请用 --print snippet 拿现成片段，按 docs/ONEBOT_MOOD.md 手动接入' };
+    const block = splitBlockLines(sm[1]).join('\n');
+    text = text.slice(0, sm.index) + block + '\n' + text.slice(sm.index);
+    notes.push('split-block');
+  } else {
+    notes.push('split-block-present');
+  }
+
+  if (!hasEmoji) {
+    const textRe = /^([ \t]*)const text = (bubble\.replace\(.*\)\.trim\(\));\s*$/m;
+    const tm = textRe.exec(text);
+    if (!tm) {
+      return { error: 'outbound.js 里没找到文字气泡的 const text = bubble.replace(...).trim(); 行，请用 --print snippet 拿现成片段，按 docs/ONEBOT_MOOD.md 手动接入 emoji' };
+    }
+    const replacement = `${tm[1]}${EMOJI_MARK} const text = applyGuizhouEmoji(${tm[2]}, __gzMoodEmoji, textCount);`;
+    text = text.slice(0, tm.index) + replacement + text.slice(tm.index + tm[0].length);
+    notes.push('emoji');
+  } else {
+    notes.push('emoji-present');
+  }
+
+  return { text, changed: text !== raw, notes };
 }
 
 if (revert) {
@@ -177,13 +302,19 @@ if (patched.error) {
   console.error(patched.error);
   process.exit(1);
 }
-const plan = { onebot: root, dryRun, outbound, helper, changed: patched.changed, notes: patched.notes };
-if (patched.changed && !dryRun) {
-  if (!fs.existsSync(backup)) fs.copyFileSync(outbound, backup);
-  fs.writeFileSync(helper, helperSource(), 'utf8');
-  fs.writeFileSync(outbound, patched.text, 'utf8');
+const helperText = helperSource();
+const needsHelper = !fs.existsSync(helper) || fs.readFileSync(helper, 'utf8') !== helperText;
+const plan = { onebot: root, dryRun, outbound, helper, changed: patched.changed, notes: patched.notes, helperNeedsWrite: needsHelper };
+if (!dryRun && (patched.changed || needsHelper)) {
+  if (patched.changed) {
+    if (!fs.existsSync(backup)) fs.copyFileSync(outbound, backup);
+    fs.writeFileSync(outbound, patched.text, 'utf8');
+    plan.backup = backup;
+  }
+  if (needsHelper) {
+    fs.writeFileSync(helper, helperText, 'utf8');
+    plan.helperWritten = true;
+  }
   plan.applied = true;
-  plan.backup = backup;
-  plan.helperWritten = true;
 }
 console.log(JSON.stringify(plan, null, 2));

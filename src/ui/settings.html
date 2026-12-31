@@ -13,11 +13,14 @@
 </header>
 <nav id="tabs">
   <button data-tab="status" class="active">状态</button>
+  <button data-tab="features">功能</button>
   <button data-tab="persona">人格核心</button>
   <button data-tab="memory">记忆</button>
   <button data-tab="mood">情绪</button>
+  <button data-tab="pet">桌宠</button>
   <button data-tab="modules">模块</button>
   <button data-tab="settings">参数</button>
+  <button data-tab="writing">写作</button>
   <button data-tab="recall">召回测试</button>
 </nav>
 <main>
@@ -26,7 +29,16 @@
     <div class="card"><h2>各模块</h2><div id="status-modules"></div></div>
     <div class="card"><h2>维护</h2>
       <div class="row"><button class="go" id="btn-backup">立即备份数据库</button><button class="flat" id="btn-upd-check">检查更新</button><button class="flat" id="btn-upd-run">执行更新（按配置）</button></div>
+      <p class="muted">自更新默认 mode=none，不会动插件目录。mode=git / command 会真的改动插件目录（git pull 或执行自定义命令），点「执行更新」后还要再确认一次才会执行；建议先备份，更新后重启 DSH。</p>
       <pre id="upd-out" class="muted" style="display:none"></pre>
+    </div>
+  </section>
+
+  <section id="tab-features">
+    <div class="card">
+      <h2>功能开关</h2>
+      <p class="muted">每个功能一个开关，关掉后对应的模型工具和提示词 / 上下文注入都会停掉；改完立即生效，重启后仍然保持。</p>
+      <div id="features-body" class="muted">…</div>
     </div>
   </section>
 
@@ -117,6 +129,16 @@
       <div id="mood-body">…</div>
       <div class="muted" id="mood-behavior"></div>
     </div>
+    <div class="card">
+      <h2>自动情绪事件（每轮聊完后在后台判断）</h2>
+      <div class="muted">用模型判断会多花一点 token；关掉模型判断 = 规则兜底（不调模型）。只写情绪库，不改提示词。</div>
+      <div class="row">
+        <label class="field">自动记录情绪<select id="mood-auto-enabled"><option value="true">开</option><option value="false">关</option></select></label>
+        <label class="field">模型判断（每轮结束）<select id="mood-auto-usellm"><option value="true">开（多花一点 token）</option><option value="false">关（规则兜底）</option></select></label>
+        <label class="field">每天最多（条，0=不记）<input id="mood-auto-max" type="number" min="0" max="200" step="1" value="20"></label>
+        <button class="go" id="mood-auto-save">保存自动情绪设置</button>
+      </div>
+    </div>
     <div class="card"><h2>最近事件</h2><div id="mood-events" class="muted">…</div></div>
     <details class="card mood-more">
       <summary>手调</summary>
@@ -152,11 +174,42 @@
     </details>
   </section>
 
+  <section id="tab-pet">
+    <div class="card">
+      <h2>形象包（自己的形象）</h2>
+      <p class="muted">把 pet.json + 透明底图片放到下面这个目录（一个包一个子目录）。放好之后点「刷新形象包」，再回 DSH 设置里的「桌宠 → 形态 / 皮肤」选它。</p>
+      <div id="pet-dir" class="muted" style="word-break:break-all">…</div>
+      <div id="pet-counts" class="muted"></div>
+      <div id="pet-packs-list"></div>
+      <div class="row">
+        <button class="go" id="pet-packs-refresh">刷新形象包</button>
+        <button class="flat" id="pet-packs-template">复制示例包</button>
+        <button class="flat" id="pet-packs-open">打开形象包目录</button>
+      </div>
+      <div id="pet-packs-msg" class="muted"></div>
+    </div>
+  </section>
+
   <section id="tab-modules"><div class="card"><h2>内部模块</h2><div id="modules-body" class="muted">…</div></div></section>
 
   <section id="tab-settings">
+    <div class="card">
+      <h2>向量来源（embedding）· 记忆真实化 / 记忆检索的向量</h2>
+      <p class="muted">真 embedding = 能理解同义改写的向量模型（Ollama / OpenAI 兼容服务）。不配 = local-hash，只是词面哈希；配了真 embedding 后同义改写才搭得上。装法与模型对比见 docs/EMBEDDINGS.md。</p>
+      <div id="emb-body"></div>
+      <div class="row"><button class="flat" id="emb-test">检测（按已保存配置）</button><span class="muted" id="emb-test-out">点检测会真发一条文本，回报来源 / 维度 / 耗时</span></div>
+    </div>
     <div class="card"><h2>运行参数（写 dataDir/config.json）</h2><div id="settings-body"></div>
       <div class="row"><button class="go" id="settings-save">保存参数</button><span class="muted">dataDir / 端口改动需重启</span></div>
+    </div>
+  </section>
+
+  <section id="tab-writing">
+    <div class="card">
+      <h2>写作项目（<code>&lt;dataDir&gt;/writing/&lt;项目名&gt;/</code>）</h2>
+      <div class="row"><button class="flat" id="writing-refresh">刷新</button><span class="muted" id="writing-root"></span></div>
+      <div id="writing-body" class="muted">…</div>
+      <div class="muted">体检报告 / 迭代记录 / 文风档案（可选）/ 大纲 / 设定集 / 检查日志由主会话里的 whale_write_* 工具读写；这里只读展示，不调用模型。</div>
     </div>
   </section>
 

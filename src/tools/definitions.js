@@ -1,17 +1,16 @@
 /**
- * 模型工具（共 31 个，全部 guizhou_ 前缀）：只是 Host 服务方法的薄包装。
+ * 模型工具（共 40 个：31 个 guizhou_* + 9 个 whale_write_*）：只是 Host 服务方法的薄包装。
  * 记忆读写/取代/删除/扩词/提炼/向量、core、now、人格核心、跨会话检索、轨迹、时间、自更新检查、状态、情绪事件；
  * 0.2 新增 7 个编排增强工具（guizhou_orch_*：create/plan/status/advance/review/dispatch/finish）。
+ * 0.2 写作能力块 9 个工具（whale_write_*：critique / rewrite_hint / progress / style_learn / style_show / outline / bible / check / polish）。
  */
 import { ownerIdOfAgent } from '../services/owner.js';
 import { sessionSwitchState } from '../services/memory-switch.js';
-import { formatNowLine } from '../services/recall.js';
-import { EMOTION_IDS, CUES, ENERGY_LEVELS } from '../services/mood.js';
-import { truncate, fmtTime } from '../util/text.js';
 import { buildMemoryTools } from './groups/memory.js';
 import { buildPersonaTools } from './groups/persona.js';
 import { buildSystemTools } from './groups/system.js';
 import { buildOrchestrationTools } from './groups/orchestration.js';
+import { buildWritingTools } from './groups/writing.js';
 
 
 const OUTPUT_SCHEMA = {
@@ -123,6 +122,24 @@ export function createToolDefinitions(moduleCtx) {
       }
     };
 
-    const helpers = { defineTool, svc, ownerOf, sidOf, sourceOf, appConfig, requireMemory, markConsulted, kickExpand, isCoreTopic, disabledCardFor, hostService };
-    return [...buildMemoryTools(helpers), ...buildPersonaTools(helpers), ...buildSystemTools(helpers), ...buildOrchestrationTools(helpers)];
+    const helpers = { defineTool, svc, ownerOf, sidOf, sourceOf, appConfig, requireMemory, markConsulted, kickExpand, isCoreTopic, disabledCardFor, hostService, writingService: svc('writing') || moduleCtx.writingService, dataRoot: moduleCtx.dataRoot };
+    const defs = [...buildMemoryTools(helpers), ...buildPersonaTools(helpers), ...buildSystemTools(helpers), ...buildOrchestrationTools(helpers), ...buildWritingTools(helpers)];
+    for (const def of defs) {
+      const feature = toolFeature(def.name);
+      if (feature) def.feature = feature;
+    }
+    return defs;
+}
+
+/** 工具 → 所属功能（模块 id）；null = 基础工具（随 tools 模块在）。 */
+export function toolFeature(name) {
+  const n = String(name || '');
+  if (n.startsWith('whale_write_')) return 'writing';
+  if (n.startsWith('guizhou_orch_')) return 'orchestration';
+  if (n.startsWith('guizhou_memory_') || n.startsWith('guizhou_core_') || n === 'guizhou_now_set') return 'memory';
+  if (n === 'guizhou_cross_session_search' || n === 'guizhou_traces') return 'recall';
+  if (n === 'guizhou_mood') return 'mood';
+  if (n.startsWith('guizhou_persona_') || n === 'guizhou_soul_update') return 'persona';
+  if (n === 'guizhou_update_check') return 'selfupdate';
+  return null;
 }

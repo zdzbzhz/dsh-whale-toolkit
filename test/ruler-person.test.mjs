@@ -61,8 +61,8 @@ test('人称：写记忆时名字→代词，但「名字本身」的句子不�
   assert.equal(replacePronoun('ta口渴了', 'ta', '她'), '她口渴了');
   assert.equal(replacePronoun('她不渴', '她', 'ta'), 'ta不渴');
 
-  const person = new PersonService({ config: { selfName: '小助手', ownerName: '主人', selfPronoun: '我', userPronoun: 'ta', sessions: { s2: { selfPronoun: '本小姐' } } } });
-  assert.equal(person.normalizeForMemory('小助手今天跟主人去公园', 's1'), '我今天跟你去公园');
+  const person = new PersonService({ config: { selfName: '小助手', ownerName: '阿明', selfPronoun: '我', userPronoun: 'ta', sessions: { s2: { selfPronoun: '本小姐' } } } });
+  assert.equal(person.normalizeForMemory('小助手今天跟阿明去公园', 's1'), '我今天跟你去公园');
   assert.equal(person.normalizeForMemory('我的名字叫小助手', 's1'), '我的名字叫小助手');
   assert.equal(person.localize('ta 说 ta 喜欢我', 's1'), 'ta 说 ta 喜欢我');
   assert.equal(person.forSession('s2').selfPronoun, '本小姐');
@@ -74,7 +74,7 @@ test('人称：写记忆时名字→代词，但「名字本身」的句子不�
 });
 
 test('人称接入记忆：写入时替换；换称呼后台批量改旧记忆（recodePronouns）', () => {
-  const { app, cleanup } = makeApp({ persona: { names: { selfName: '小助手', ownerName: '主人', selfPronoun: '我', userPronoun: 'ta' } } });
+  const { app, cleanup } = makeApp({ persona: { names: { selfName: '小助手', ownerName: '阿明', selfPronoun: '我', userPronoun: 'ta' } } });
   try {
     const memory = app.get('memory');
     const a = memory.remember({ ownerId: 'local', topic: '偏好', text: '小助手喜欢安静，ta 知道', sessionId: 's1' });

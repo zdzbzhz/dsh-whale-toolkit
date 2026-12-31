@@ -159,7 +159,7 @@ test('并行会话：bundle 仍只声明 inject=[\'slots\']，注册仍是既有
   };
   exportsObj.apply({ get: (name) => (name === 'slots' ? slots : undefined) });
   const names = calls.filter((c) => c.kind === 'register').map((c) => c.name);
-  assert.deepEqual(names.sort(), ['conversation.session.header.actions', 'plugins.bundle.config', 'settings.section']);
+  assert.deepEqual(names.sort(), ['conversation.session.header.actions', 'plugins.bundle.config', 'settings.section', 'shell.overlay']);
   assert.equal(typeof headerComp, 'function');
 
   // 标题栏组件 = 人格核心切换器 + 并行会话入口（同一个 slot 注册）

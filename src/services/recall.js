@@ -5,13 +5,15 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import { ownerIdOfAgent } from './owner.js';
 import { sessionSwitchState } from './memory-switch.js';
 import { RecallReadback, formatNowLine } from './recall-readback.js';
+import { RecallTruth, TRUTH_RULES_LINE, detectLookbackAssertion, evaluateAnswerSentences, truthQuery } from './recall-truth.js';
+import { recordTruthDenial } from './truth-feedback.js';
 
 export { formatNowLine } from './recall-readback.js';
-import { cleanQuery, uniqueTerms, snippetOf, fmtTime, truncate, normalizeSpace, bigramSet, jaccard, todayKey } from '../util/text.js';
+export { detectLookback, detectLookbackAssertion, truthQuery, targetDayOf, TRUTH_RULES_LINE } from './recall-truth.js';
+import { cleanQuery, uniqueTerms, snippetOf, fmtTime, truncate, normalizeSpace, bigramSet, jaccard, textOfMessage } from '../util/text.js';
 
 const DEFAULTS = {
   enabled: true,
@@ -22,7 +24,7 @@ const DEFAULTS = {
   topK: 20,
   order: 900,
   skipSubagents: true,
-  skipGroupSessions: true,
+  skipGroupSessions: false,
   excludeCurrentSession: true,
   readbackMaxChars: 4600,
   firstTurnReadback: true,
@@ -48,18 +50,10 @@ const DEFAULTS = {
   compactionMaxTopics: 5,
   logFile: '',
   statusFile: '',
+  // 记忆真实化（memory.truth 开关同步到这里）：自动想起 + 没查到不许编
+  truth: true,
+  truthMaxChars: 800,
 };
-
-function messageText(message) {
-  const content = message?.content;
-  if (typeof content === 'string') return content.trim();
-  if (!Array.isArray(content)) return '';
-  const parts = [];
-  for (const block of content) {
-    if (block && block.type === 'text' && typeof block.text === 'string') parts.push(block.text);
-  }
-  return parts.join('\n').trim();
-}
 
 function sessionShortId(id) {
   const text = normalizeSpace(String(id || '会话'));
@@ -84,7 +78,11 @@ export class RecallInjector {
     this.seen = new Set();
     this.digestCache = { at: 0, day: '', text: '' };
     this.readback = new RecallReadback(this);
-    this.runtime = { failures: 0, circuitUntil: 0, lastOk: 0, lastAttempt: 0, lastError: '', lastHits: 0, lastInjected: 0, lastCompaction: 0 };
+    this.truth = new RecallTruth(this);
+    this.truthBySid = new Map();
+    this.truthPending = new Map();
+    this.bindMemoryWarm();
+    this.runtime = { failures: 0, circuitUntil: 0, lastOk: 0, lastAttempt: 0, lastError: '', lastHits: 0, lastInjected: 0, lastCompaction: 0, lastTruth: '' };
   }
 
   sessionOff(sessionId) {
@@ -126,7 +124,7 @@ export class RecallInjector {
       const firstTime = !this.seen.has(sid);
       if (firstTime) this.seen.add(sid);
       const st = this.stateOf(sid, true);
-      st.query = messageText(message);
+      st.query = textOfMessage(message);
       st.turn = turn ?? null;
       try {
         if (this.ruler && st.query) {
@@ -142,8 +140,41 @@ export class RecallInjector {
       st.compaction = '';
       st.cacheKey = '';
       st.cacheText = '';
+      // 新一轮：自动回溯每轮最多跑一次
+      this.truthBySid.delete(sid);
       const memoryOff = this.memoryDisabled(agent);
       const owner = ownerIdOfAgent(agent, this.ownerConfig);
+      // 记忆真实化 · 坏样本反馈：用户否定上一轮时，在 render / truth.run 记新 trace 之前
+      // 把上一轮 truth 轨迹记成坏样本（<dataDir>/truth-feedback.jsonl）。
+      // 没有否定词时 recordTruthDenial 直接返回 no-denial；异常吞掉，不影响正常召回与真值校验。
+      try {
+        if (st.query && this.config.truth !== false) {
+          recordTruthDenial({
+            dataDir: this.dataDir,
+            traces: this.traces,
+            ownerId: owner,
+            sessionId: sid,
+            text: st.query,
+          });
+        }
+      } catch (error) {
+        this.logger?.warn?.(`[recall] 记真值反馈失败: ${error?.message ?? error}`);
+      }
+      // 记忆真实化 · 向量预热：查询文本刚到就预热一次；真 embedding（ollama/openai）配置时
+      // 整轮异步查证（runAsync，await 向量）也在这里先跑起来，render / assemble 直接取结果。
+      this.bindMemoryWarm();
+      try {
+        if (st.query && this.config.truth !== false && !memoryOff) {
+          const q = truthQuery(st.query);
+          this.truth.warmTexts([st.query, q].filter(Boolean));
+          if (this.truth.realEmbeddingActive()) {
+            const pending = this.prepareTruthFor(agent);
+            if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+          }
+        }
+      } catch (error) {
+        this.logger?.warn?.(`[truth] 查询预热失败: ${error?.message ?? error}`);
+      }
       if (firstTime && this.config.firstTurnReadback && this.session) {
         try {
           st.readback = this.buildFirstTurnReadback(owner, sid, { memoryOff });
@@ -191,6 +222,8 @@ export class RecallInjector {
     if (!sid) return;
     this.states.delete(sid);
     this.seen.delete(sid);
+    this.truthBySid.delete(sid);
+    this.truthPending.delete(sid);
   }
 
   /* -------- 渲染 -------- */
@@ -248,6 +281,7 @@ export class RecallInjector {
             const head = '【可能相关的记忆（按需读取，仅供参考；用 guizhou_memory_read(topic) 看全文）】';
             const cap = Math.max(200, Number(this.memory.config.topicRecallChars) || 1600);
             const lines = [head];
+            const injectedTopics = [];
             let total = head.length;
             for (const row of picked) {
               const hot = row.hotness ? `，热 ${Number(row.hotness).toFixed(1)}` : '';
@@ -255,8 +289,12 @@ export class RecallInjector {
               if (total + line.length + 1 > cap) break;
               lines.push(line);
               total += line.length + 1;
+              injectedTopics.push(row.topic);
+            }
+            if (injectedTopics.length) {
               try {
-                this.memory.bumpUsage(owner, row.topic, 'inject', 1);
+                // 一次写完再落 usage.json：以前是每个 topic 都整份重写一遍
+                this.memory.bumpUsageMany(owner, injectedTopics, 'inject', 1);
               } catch {
                 /* ignore */
               }
@@ -299,6 +337,14 @@ export class RecallInjector {
         }
       }
 
+      // 记忆真实化：回溯词触发一次自动查证（每轮最多一次）；规则行只在动态尾部，静态前缀不动
+      // 分层记忆模块停用（memory 服务被撤）或按卡关记忆时不查证、也不注入规则行
+      if (cfg.truth !== false && query && this.memory && !this.memoryDisabled(agent)) {
+        const truthText = this.truthBlockFor(owner, sid, query, now);
+        if (truthText) blocks.push(truthText);
+        else if (blocks.length > 0) blocks.push(TRUTH_RULES_LINE);
+      }
+
       let text = blocks.join('\n\n');
       if (text && this.person) {
         try {
@@ -317,6 +363,139 @@ export class RecallInjector {
     } catch (error) {
       this.noteFailure(error);
       return '';
+    }
+  }
+
+  /** 把 truth 的向量预热入口挂到 memory 上：新记忆写入/改写时先预热，不等到查询才现算。 */
+  bindMemoryWarm() {
+    const memory = this.memory;
+    if (!memory || typeof memory.setVecWarm !== 'function') return false;
+    if (memory._truthWarmHost === this) return true;
+    memory._truthWarmHost = this;
+    memory.setVecWarm((texts) => this.truth.warmTexts(texts));
+    return true;
+  }
+
+  /** 取本轮的补全上下文（极短追问时借上一条用户消息）。 */
+  truthContextOf(sid, query) {
+    try {
+      const recent = this.session?.recentMessages?.(sid, 2) ?? [];
+      return recent
+        .map((m) => m?.text ?? '')
+        .filter((t) => t && t !== query)
+        .join('\n');
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * 真 embedding 主路径：异步跑本轮自动回溯（runAsync，会 await 真向量），结果缓存进 truthBySid。
+   * 由 onInboxClaimed（新查询刚到）和 system-prompt/assemble 瀑布（可 await）调用；render 里读缓存。
+   */
+  prepareTruthFor(agent) {
+    const cfg = this.config;
+    if (!cfg || cfg.truth === false) return Promise.resolve(null);
+    const sid = agent?.session?.id;
+    if (!sid) return Promise.resolve(null);
+    if (cfg.skipSubagents && agent?.session?.header?.origin === 'subagent') return Promise.resolve(null);
+    if (cfg.skipGroupSessions && String(sid).startsWith('onebot-group')) return Promise.resolve(null);
+    if (!this.memory || this.memoryDisabled(agent)) return Promise.resolve(null);
+    const st = this.stateOf(sid, false);
+    let query = (st?.query || '').trim();
+    if (!query && this.session) query = this.session.lastUserMessage(sid)?.text || '';
+    if (!query) return Promise.resolve(null);
+    const existing = this.truthPending.get(sid);
+    if (existing && existing.query === query) return existing.promise;
+    const cached = this.truthBySid.get(sid);
+    if (cached && cached.query === query && cached.prepared) return Promise.resolve(cached);
+    const owner = ownerIdOfAgent(agent, this.ownerConfig);
+    const context = this.truthContextOf(sid, query);
+    this.bindMemoryWarm();
+    let promise;
+    promise = Promise.resolve()
+      .then(() => this.truth.runAsync({ ownerId: owner, sid, query, context, now: Date.now() }))
+      .then((res) => {
+        const entry = { query, text: res?.text || '', record: res?.record || null, prepared: true };
+        const curQuery = (this.stateOf(sid, false)?.query || '').trim();
+        // 等待期间如果用户又发了新消息，就别拿旧查询的结果盖新查询
+        if (!curQuery || curQuery === query) {
+          this.truthBySid.set(sid, entry);
+          const state = this.stateOf(sid, false);
+          if (state) {
+            state.cacheKey = '';
+            state.cacheText = '';
+          }
+        }
+        if (res?.record) this.runtime.lastTruth = res.record.status || '';
+        return entry;
+      })
+      .catch((error) => {
+        this.logger?.warn?.(`[truth] 异步查证失败: ${error?.message ?? error}`);
+        return null;
+      })
+      .finally(() => {
+        const pend = this.truthPending.get(sid);
+        if (pend && pend.promise === promise) this.truthPending.delete(sid);
+      });
+    this.truthPending.set(sid, { query, promise });
+    return promise;
+  }
+
+  /** 记忆真实化：本轮第一次 render 时跑一次自动回溯并缓存（同一轮不再重跑）。 */
+  truthBlockFor(owner, sid, query, now) {
+    let cached = this.truthBySid.get(sid);
+    if (!cached || cached.query !== query) {
+      // 真向量异步查证还在跑：这轮先不拿同步 run() 的字面回退凑数，等 assemble 瀑布 await 完再重算
+      const pending = this.truthPending.get(sid);
+      if (pending && pending.query === query) return '';
+      let text = '';
+      let record = null;
+      const context = this.truthContextOf(sid, query);
+      try {
+        const res = this.truth.run({ ownerId: owner, sid, query, context, now });
+        if (res) {
+          text = res.text;
+          record = res.record;
+          this.runtime.lastTruth = record?.status || '';
+        }
+      } catch (error) {
+        this.logger?.warn?.(`[truth] 自动回溯失败: ${error?.message ?? error}`);
+      }
+      cached = { query, text, record, prepared: false };
+      this.truthBySid.set(sid, cached);
+    }
+    return cached.text;
+  }
+
+  /**
+   * 轻量后验：回答里出现「你上次说过/那天…」但本轮回溯没有命中 → trace 标 unverified（未取证）。
+   * 逐句找证据（原话/断言）：每句在 trace 的 sentences 里标 支持/无出处；断言句全部有出处才保持 hit。
+   * 由 message/added（assistant）调；没有断言就不管。
+   */
+  checkAnswer({ sessionId, ownerId = 'local', text } = {}) {
+    if (this.config.truth === false || !sessionId || !text) return null;
+    const assertion = detectLookbackAssertion(text);
+    if (!assertion) return null;
+    const cur = this.truthBySid.get(sessionId);
+    const record = cur?.record && typeof cur.record.status === 'string' ? cur.record : null;
+    const report = evaluateAnswerSentences(text, record?.items || []);
+    if (record && record.status === 'hit' && report.assertionsUnsupported === 0) {
+      // 引旧事的句子都对得上 → 保持 hit，但逐句结论落痕
+      try {
+        this.traces?.recordTruthSentences?.({ ownerId, sessionId, sentences: report.sentences });
+      } catch {
+        /* ignore */
+      }
+      return { verified: true, id: record.id ?? null, status: 'hit', sentences: report.sentences };
+    }
+    // 命中但答非所问 / 本就没命中 → 标未取证，并把逐句结论一起写进 trace
+    try {
+      const force = !!(record && record.status === 'hit');
+      const res = this.traces?.markTruthUnverified?.({ ownerId, sessionId, text: assertion, force, sentences: report.sentences }) ?? null;
+      return res ? { ...res, sentences: report.sentences } : null;
+    } catch {
+      return null;
     }
   }
 

@@ -81,7 +81,13 @@ test('自更新：版本比较；check 用注入 fetch；run 默认只给指引�
       root,
       config: { mode: 'command', command: 'echo guizhou-test-ok', timeoutMs: 20000 },
     });
-    const ran = await cmd.run();
+    // git / command 会真的改插件目录：不带 confirm 只返回提示（默认安全），带 confirm 才执行
+    const notYet = await cmd.run();
+    assert.equal(notYet.ok, false);
+    assert.equal(notYet.needsConfirm, true);
+    assert.equal(notYet.mode, 'command');
+    assert.match(notYet.risk, /插件目录/);
+    const ran = await cmd.run({ confirm: true });
     assert.equal(ran.ok, true, ran.message);
     assert.match(ran.output, /guizhou-test-ok/);
   } finally {
@@ -200,7 +206,7 @@ test('DSH 客户端 bundle：factory 可执行，注册设置段/插件配置/�
     };
     exportsObj.apply(ctx);
     const names = calls.filter((c) => c.kind === 'register').map((c) => c.name);
-    assert.deepEqual(names.sort(), ['conversation.session.header.actions', 'plugins.bundle.config', 'settings.section']);
+    assert.deepEqual(names.sort(), ['conversation.session.header.actions', 'plugins.bundle.config', 'settings.section', 'shell.overlay']);
     assert.ok(calls.every((c) => c.kind !== 'register' || c.hasComp));
   } finally {
     delete globalThis.window;

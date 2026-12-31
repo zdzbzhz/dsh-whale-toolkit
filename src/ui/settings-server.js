@@ -4,6 +4,8 @@
  *   - DSH 内嵌：由 ui/dsh-routes.js 把同一套 handleApi 挂到宿主 webServer 的 /dsh-whale-toolkit 前缀
  */
 import http from 'node:http';
+import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readText } from '../util/fsx.js';
@@ -11,13 +13,19 @@ import { mergeNamesConfig } from '../services/person.js';
 import { sessionSwitchState, setSessionSwitch, clearSessionSwitch } from '../services/memory-switch.js';
 import { EMOTION_GROUPS, EMOTIONS, ENERGY_LEVELS, CUES } from '../services/mood.js';
 import { settingsFields } from '../config.js';
+import { featureView } from '../features.js';
+import { openPetDesktop, closePetDesktop, petDesktopStatus, normalizeDesktopServer } from '../services/pet-desktop.js';
+import { petPacksFor, createTemplatePack, openPacksDir } from '../services/pet-packs.js';
+import { recordPetInteraction, validatePetSay, PET_INTERACT_ACTIONS } from '../services/pet-interact.js';
+import { listTruthFeedback, recordTruthFeedback, toEvalCases, truthFeedbackPath } from '../services/truth-feedback.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HTML_FILE = path.join(HERE, 'settings.html');
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
-export function sendJson(res, status, payload) {
+export function sendJson(res, status, payload, extraHeaders) {
   res.writeHead(status, {
+    ...(extraHeaders || {}),
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
@@ -102,7 +110,7 @@ export function createSettingsServer({ app, logger }) {
         return;
       }
       const body = method === 'GET' ? {} : await readBody(req);
-      const data = await handleApi({ app, method, url, body });
+      const data = await handleApi({ app, method, url, body, origin: url.origin });
       sendJson(res, 200, { ok: true, data });
     } catch (error) {
       sendJson(res, 400, { ok: false, error: String(error?.message ?? error) });
@@ -136,8 +144,29 @@ export function createSettingsServer({ app, logger }) {
   return handle;
 }
 
-/** 所有 API 路由（独立页与 DSH 内嵌共用）。url.pathname 形如 /api/status。 */
-export async function handleApi({ app, method, url, body }) {
+/**
+ * 没给 sessionId 时尽量取「当前会话」：查宿主 sessionController.list，
+ * 在非子代理、非空白的会话里优先取正在跑的，否则取最近更新（updatedAt 最大）的那个。
+ * 拿不到就返回 ''（调用方报「没有指定会话」）。
+ */
+async function currentPetSessionId(controller) {
+  if (!controller || typeof controller.list !== 'function') return '';
+  try {
+    const res = await controller.list({}, new AbortController().signal);
+    const items = Array.isArray(res) ? res : res && Array.isArray(res.items) ? res.items : [];
+    const usable = items.filter((it) => it && typeof it.sessionId === 'string' && it.sessionId && !it.blank && it.origin !== 'subagent' && !it.parentSessionId);
+    if (!usable.length) return '';
+    usable.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+    const running = usable.find((it) => it.running);
+    return (running || usable[0]).sessionId;
+  } catch {
+    return '';
+  }
+}
+
+/** 所有 API 路由（独立页与 DSH 内嵌共用）。url.pathname 形如 /api/status。
+ *  origin 是这次请求自己看到的宿主地址（DSH 内嵌时由 dsh-routes 从 Host 头推出来）。 */
+export async function handleApi({ app, method, url, body, origin = '', spawn, platform }) {
   const query = url.searchParams;
   const pathname = url.pathname.length > 1 && url.pathname.endsWith('/') ? url.pathname.slice(0, -1) : url.pathname;
   const input = body && typeof body === 'object' ? body : {};
@@ -269,6 +298,19 @@ export async function handleApi({ app, method, url, body }) {
       if (!memory) throw new Error('记忆模块未启用');
       return memory.embedItems({ owner: ownerOf(input.ownerId), limit: Number(input.limit) || 50, force: !!input.force });
     }
+    case 'POST /api/embeddings/test': {
+      // 设置页「检测」按钮：用当前已保存的配置真发一条文本，回报来源/维度/耗时。
+      const memory = get('memory');
+      const embedder = memory?.embedder;
+      if (!embedder || !embedder.enabled) throw new Error('向量检索没开（总开关关着，或来源未配置）：打开总开关再检测');
+      const started = Date.now();
+      const res = await embedder.embed(['记忆真实化向量检测：今天天气不错']);
+      const ms = Date.now() - started;
+      if (!res || !res.ok || !Array.isArray(res.vectors) || !Array.isArray(res.vectors[0]) || res.vectors[0].length === 0) {
+        throw new Error(`向量调用失败：${(res && res.message) || '没有返回向量'}`);
+      }
+      return { provider: embedder.provider, model: embedder.model || '', dim: res.vectors[0].length, ms };
+    }
     case 'POST /api/memory/supersede': {
       const memory = get('memory');
       if (!memory) throw new Error('记忆模块未启用');
@@ -331,6 +373,57 @@ export async function handleApi({ app, method, url, body }) {
       return { ownerId: ownerOf(query.get('ownerId')), traces: traces.list(ownerOf(query.get('ownerId')), Number(query.get('limit')) || 50), stats: traces.stats(ownerOf(query.get('ownerId'))) };
     }
 
+    /* -------- 记忆真实化 · 坏样本反馈（<dataDir>/truth-feedback.jsonl） -------- */
+    case 'GET /api/truth/feedback': {
+      const ownerId = ownerOf(query.get('ownerId'));
+      const items = listTruthFeedback({
+        dataDir: app.dataDir,
+        ownerId,
+        sessionId: query.get('sessionId') || '',
+        date: query.get('date') || '',
+        limit: Number(query.get('limit')) || 50,
+      });
+      if (query.get('format') === 'eval') return { ownerId, cases: toEvalCases(items) };
+      return { ownerId, file: truthFeedbackPath(app.dataDir), items };
+    }
+    case 'POST /api/truth/feedback': {
+      const out = recordTruthFeedback({
+        dataDir: app.dataDir,
+        traces: get('traces'),
+        trace: input.trace && typeof input.trace === 'object' ? input.trace : null,
+        traceId: input.traceId ?? null,
+        ownerId: ownerOf(input.ownerId),
+        sessionId: input.sessionId || null,
+        text: String(input.text ?? input.message ?? ''),
+        reason: String(input.reason ?? ''),
+        answer: String(input.answer ?? ''),
+        force: input.force === true,
+      });
+      if (!out.ok) {
+        if (out.reason === 'no-trace') throw new Error('没有找到上一轮 truth 记录（需要 sessionId / traceId，或直接传 trace）');
+        if (out.reason === 'stale-trace') throw new Error('上一轮 truth 记录太久远了（超过 10 分钟窗口），不算这一轮的反馈');
+        if (out.reason === 'same-turn') throw new Error('拿到的是本轮自己的 truth 记录，不算上一轮');
+        if (out.reason === 'no-denial') throw new Error('没有识别到否定词（不对/不是这个/记错了/没这回事 等）');
+        throw new Error(out.error || `记录失败：${out.reason}`);
+      }
+      return out;
+    }
+    case 'POST /api/truth/feedback/eval': {
+      const ownerId = ownerOf(input.ownerId);
+      let items = listTruthFeedback({
+        dataDir: app.dataDir,
+        ownerId,
+        sessionId: input.sessionId || '',
+        date: input.date || '',
+        limit: Number(input.limit) || 500,
+      });
+      if (Array.isArray(input.ids) && input.ids.length) {
+        const want = new Set(input.ids.map(String));
+        items = items.filter((r) => want.has(String(r.id)));
+      }
+      return { ownerId, cases: toEvalCases(items) };
+    }
+
     /* -------- core.md / now.md -------- */
     case 'GET /api/core': {
       const memory = get('memory');
@@ -357,6 +450,98 @@ export async function handleApi({ app, method, url, body }) {
     /* -------- 设置项清单（与 config-manifest.js 同源） -------- */
     case 'GET /api/settings-schema': {
       return { panel: settingsFields('panel'), page: settingsFields('page') };
+    }
+
+    /* -------- 桌面桌宠窗口（Tauri，显示在 DSH 之外） -------- */
+    case 'GET /api/pet/desktop': {
+      return petDesktopStatus({ app });
+    }
+    case 'POST /api/pet/desktop/open': {
+      if (!get('pet')) throw new Error('桌宠模块未启用：先在设置「功能」里打开「桌宠」。');
+      return openPetDesktop({
+        app,
+        sessionId: input.sessionId,
+        server: normalizeDesktopServer(input.server) || origin,
+        fallbackServer: origin,
+      });
+    }
+    case 'POST /api/pet/desktop/close': {
+      return closePetDesktop({ app });
+    }
+
+    /* -------- 桌宠互动：戳/双击/拖 → 情绪事件（source: pet）；输入框发话 → 当前会话 -------- */
+    case 'POST /api/pet/interact': {
+      const mood = get('mood');
+      if (!mood) return { recorded: false, reason: '情绪模块未启用' };
+      const action = String(input.action ?? '').trim().toLowerCase();
+      if (!PET_INTERACT_ACTIONS.includes(action)) {
+        throw new Error(`不认识的动作：${input.action}（只有 poke / double / drag / hover）`);
+      }
+      return recordPetInteraction({
+        mood,
+        ownerId: ownerOf(input.ownerId),
+        sessionId: input.sessionId || null,
+        input: { action, streak: input.streak, region: input.region },
+      });
+    }
+    case 'POST /api/pet/say': {
+      const text = validatePetSay(input.text ?? '');
+      const host = app.host;
+      let controller = null;
+      try {
+        controller = host && typeof host.service === 'function' ? host.service('sessionController') : null;
+      } catch {
+        controller = null;
+      }
+      if (!controller || typeof controller.prompt !== 'function') {
+        return { ok: false, error: '宿主不支持往会话发消息（sessionController.prompt 不可用）' };
+      }
+      let sessionId = String(input.sessionId ?? '').trim();
+      if (!sessionId) sessionId = await currentPetSessionId(controller);
+      if (!sessionId) return { ok: false, error: '没有指定会话（缺少 sessionId）' };
+      const mode = input.mode === 'steer' ? 'steer' : 'queue';
+      const requestId = randomUUID();
+      const request = {
+        requestId,
+        sessionId,
+        mode,
+        content: [{ type: 'text', text }],
+        clientTimeZone: String(app.config?.recall?.timeZone || 'Asia/Shanghai'),
+      };
+      try {
+        const out = await controller.prompt(request, new AbortController().signal);
+        return { ok: true, sessionId, mode, requestId, accepted: !out || out.accepted !== false };
+      } catch (error) {
+        return { ok: false, error: `发送失败：${String(error?.message ?? error)}`, sessionId, mode };
+      }
+    }
+
+    /* -------- 桌宠 DIY 角色包（发现/校验/强制重扫；包文件走 /pet/static/packs/） -------- */
+    case 'GET /api/pet/packs': {
+      return petPacksFor(app)?.diagnostics() ?? null;
+    }
+    case 'POST /api/pet/packs/refresh': {
+      const registry = petPacksFor(app);
+      if (!registry) throw new Error('找不到桌宠角色包目录（dataDir 未配置）');
+      return registry.refresh();
+    }
+    case 'POST /api/pet/packs/template': {
+      const registry = petPacksFor(app);
+      if (!registry || !registry.userDir) throw new Error('找不到用户形象包目录（dataDir 未配置）');
+      const out = createTemplatePack({ userDir: registry.userDir, builtinDir: registry.builtinDir });
+      registry.refresh();
+      return out;
+    }
+    case 'POST /api/pet/packs/open-dir': {
+      const registry = petPacksFor(app);
+      if (!registry || !registry.userDir) throw new Error('找不到用户形象包目录（dataDir 未配置）');
+      // 只打开 registry 自己的用户包目录，不接受请求里的路径
+      return openPacksDir(registry.userDir, { ...(spawn ? { spawn } : {}), ...(platform ? { platform } : {}) });
+    }
+
+    /* -------- 面向用户的功能开关（人话 + 依赖提示；开关走 /api/modules/toggle） -------- */
+    case 'GET /api/features': {
+      return featureView(app);
     }
 
     /* -------- 情绪 -------- */
@@ -447,13 +632,18 @@ export async function handleApi({ app, method, url, body }) {
     case 'POST /api/self-update/run': {
       const su = get('selfUpdate');
       if (!su) throw new Error('自更新模块未启用');
-      return su.run();
+      // git / command 会真的改插件目录：只有请求里显式带 confirm:true 才执行，否则只回 needsConfirm 提示
+      return su.run({ confirm: input.confirm === true });
     }
 
     /* -------- 并行会话：当前会话的 0.2 编排任务板（读不到就返回 available:false，不报错） -------- */
     case 'GET /api/parallel/tasks': {
       const ownerId = ownerOf(query.get('ownerId'));
       const sessionId = String(query.get('sessionId') || '').trim() || null;
+      const parallelOn = !app.registry || typeof app.registry.isStarted !== 'function' || app.registry.isStarted('parallel');
+      if (!parallelOn) {
+        return { available: false, ownerId, sessionId, reason: '并行会话窗口已在设置的功能开关里关闭。', orchestrations: [] };
+      }
       const engine = get('orchestration');
       if (!engine || typeof engine.list !== 'function') return { available: false, ownerId, sessionId, orchestrations: [] };
       const summaries = engine.list(ownerId, sessionId ? { sessionId } : {});
@@ -494,6 +684,86 @@ export async function handleApi({ app, method, url, body }) {
         });
       }
       return { available: true, ownerId, sessionId, orchestrations };
+    }
+
+    /* -------- 写作 -------- */
+    case 'GET /api/writing': {
+      const root = path.join(app.dataDir, 'writing');
+      let names = [];
+      try {
+        names = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+      } catch {
+        names = [];
+      }
+      const projects = names.map((name) => {
+        const dir = path.join(root, name);
+        const has = (file) => {
+          try {
+            return fs.existsSync(path.join(dir, file));
+          } catch {
+            return false;
+          }
+        };
+        let style = null;
+        let styleMtime = null;
+        try {
+          style = JSON.parse(fs.readFileSync(path.join(dir, 'style.json'), 'utf8').replace(/^\uFEFF/, ''));
+          styleMtime = fs.statSync(path.join(dir, 'style.json')).mtime.toISOString();
+        } catch {
+          style = null;
+        }
+        let critique = null;
+        try {
+          const ledger = JSON.parse(fs.readFileSync(path.join(dir, 'critiques', 'ledger.json'), 'utf8').replace(/^\uFEFF/, ''));
+          const rounds = Array.isArray(ledger.rounds) ? ledger.rounds : [];
+          const latest = rounds[rounds.length - 1] ?? null;
+          critique = {
+            rounds: rounds.length,
+            latestRound: latest?.round ?? null,
+            latestAt: latest?.createdAt ?? null,
+            latestTotal: latest?.counts?.total ?? 0,
+            latestByCategory: latest?.counts?.byCategory ?? {},
+            latestTop: (latest?.top ?? []).slice(0, 3).map((t) => ({ category: t.category, label: t.label, severity: t.severity, quote: t.quote })),
+          };
+        } catch {
+          critique = null;
+        }
+        let updatedAt = styleMtime || critique?.latestAt || null;
+        if (!updatedAt) {
+          for (const file of ['outline.md', 'bible.md', 'check.log']) {
+            try {
+              const t = fs.statSync(path.join(dir, file)).mtime.toISOString();
+              if (!updatedAt || t > updatedAt) updatedAt = t;
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+        return {
+          name,
+          path: dir,
+          files: {
+            styleJson: has('style.json'),
+            outline: has('outline.md'),
+            bible: has('bible.md'),
+            checkLog: has('check.log'),
+            critiques: has(path.join('critiques')),
+            ledger: has(path.join('critiques', 'ledger.json')),
+            progress: has(path.join('critiques', 'progress.md')),
+          },
+          style: style
+            ? {
+                sentenceMean: style.sentence?.mean ?? null,
+                dialogueRatio: style.dialogue?.ratio ?? null,
+                person: style.person?.dominantLabel ?? null,
+                topWords: (style.words?.top ?? []).slice(0, 8).map((w) => w.word),
+              }
+            : null,
+          critique,
+          updatedAt,
+        };
+      }).sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+      return { root, projects };
     }
 
     /* -------- 会话 / 召回测试 -------- */

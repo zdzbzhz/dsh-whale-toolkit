@@ -1,0 +1,281 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://whale-toolbox.local/schemas/whale-pet-pack-1.json",
+  "title": "鲸鱼工具箱 · 桌宠角色包 pet.json",
+  "description": "格式说明见 docs/PET.md。所有图片路径都相对 pet.json 所在目录；校验规则以 src/services/pet-packs.js 的 validatePetPack 为准，本 schema 供编辑器提示/外部工具校验。DIY 包放 <dataDir>/pet-packs/<id>/pet.json（同 id 覆盖内置包）。",
+  "type": "object",
+  "required": ["id", "name", "canvas", "layers", "expressions"],
+  "properties": {
+    "$schema": { "type": "string", "description": "可选，编辑器提示用" },
+    "schema": { "const": "whale-pet-pack/1", "description": "格式版本；省略时按 whale-pet-pack/1 处理" },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "角色包 id，必须与目录名一致（小写字母/数字/_/-）"
+    },
+    "name": { "type": "string", "minLength": 1, "description": "显示名（右键菜单里用）" },
+    "author": { "type": "string", "description": "作者" },
+    "version": { "type": "string", "description": "版本号，建议 semver" },
+    "description": { "type": "string" },
+    "canvas": {
+      "type": "object",
+      "description": "画布逻辑尺寸（像素，正方形像素，透明底）；窗口按这个比例缩放，建议 1392×1200",
+      "required": ["w", "h"],
+      "properties": {
+        "w": { "type": "integer", "minimum": 64, "maximum": 4096 },
+        "h": { "type": "integer", "minimum": 64, "maximum": 4096 }
+      },
+      "additionalProperties": false
+    },
+    "layers": {
+      "type": "object",
+      "description": "叠放顺序固定：base → 表情层 → handLeft → handRight。每个图层都是同画布的透明 PNG（或给定 x/y/w/h 的局部图）。",
+      "required": ["base"],
+      "properties": {
+        "base": { "$ref": "#/definitions/layer", "description": "底图（身体；如果表情层是只画脸的，底图不要画脸）" },
+        "handLeft": { "$ref": "#/definitions/handLayer", "description": "左手/左鳍；按下变体用 pressedSrc 或 pressedOffset" },
+        "handRight": { "$ref": "#/definitions/handLayer", "description": "右手/右鳍" },
+        "desk": { "$ref": "#/definitions/layer", "description": "桌面/键盘等固定摆件：不跟着角色晃动，只晃角色本体" }
+      },
+      "additionalProperties": false
+    },
+    "expressions": {
+      "type": "object",
+      "description": "表情名 → 图层。default 必填；happy / angry / surprised / thinking / shy / sleepy / speechless 为推荐键。缺某个行为要用的表情时回落到 default。",
+      "required": ["default"],
+      "additionalProperties": { "$ref": "#/definitions/layer" },
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,23}$" }
+    },
+    "bubble": {
+      "type": "object",
+      "description": "头顶思考框（reasoning / tool 事件）的位置、尺寸、颜色",
+      "properties": {
+        "x": { "type": "number", "minimum": 0 },
+        "y": { "type": "number", "minimum": 0 },
+        "w": { "type": "number", "exclusiveMinimum": 0 },
+        "h": { "type": "number", "exclusiveMinimum": 0 },
+        "background": { "$ref": "#/definitions/color" },
+        "borderColor": { "$ref": "#/definitions/color" },
+        "borderWidth": { "type": "number", "minimum": 0 },
+        "radius": { "type": "number", "minimum": 0 },
+        "titleColor": { "$ref": "#/definitions/color" },
+        "textColor": { "$ref": "#/definitions/color" },
+        "titleSize": { "type": "number", "minimum": 0 },
+        "fontSize": { "type": "number", "minimum": 0 },
+        "lineHeight": { "type": "number", "minimum": 0 },
+        "padding": { "type": "string", "description": "CSS padding 简写，例如 22px 34px 18px；不许含 ; { } url( < >" },
+        "maxChars": { "type": "number", "minimum": 1, "description": "框内最多保留尾部多少字" },
+        "holdMs": { "type": "number", "minimum": 0, "description": "多久没新字就收起" },
+        "shadow": { "type": "string", "description": "CSS box-shadow；不许含 ; { } url( < >" },
+        "tail": {
+          "type": "object",
+          "properties": {
+            "x": { "type": "number" },
+            "w": { "type": "number", "exclusiveMinimum": 0 },
+            "h": { "type": "number", "exclusiveMinimum": 0 },
+            "fill": { "$ref": "#/definitions/color" },
+            "stroke": { "$ref": "#/definitions/color" },
+            "strokeWidth": { "type": "number", "minimum": 0 }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "speech": {
+      "type": "object",
+      "description": "说话小泡（text 事件）的位置、尺寸、颜色",
+      "properties": {
+        "x": { "type": "number", "minimum": 0 },
+        "y": { "type": "number", "minimum": 0 },
+        "w": { "type": "number", "exclusiveMinimum": 0 },
+        "maxH": { "type": "number", "exclusiveMinimum": 0 },
+        "background": { "$ref": "#/definitions/color" },
+        "borderColor": { "$ref": "#/definitions/color" },
+        "borderWidth": { "type": "number", "minimum": 0 },
+        "radius": { "type": "number", "minimum": 0 },
+        "textColor": { "$ref": "#/definitions/color" },
+        "fontSize": { "type": "number", "minimum": 0 },
+        "lineHeight": { "type": "number", "minimum": 0 },
+        "padding": { "type": "string" },
+        "maxChars": { "type": "number", "minimum": 1 },
+        "holdMs": { "type": "number", "minimum": 0 },
+        "shadow": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "behavior": {
+      "type": "object",
+      "properties": {
+        "idleSleepMs": { "type": "number", "minimum": 0, "description": "多久没事件 → sleepy" },
+        "expressions": {
+          "type": "object",
+          "description": "行为键 → expressions 里的键名",
+          "properties": {
+            "idle": { "type": "string" },
+            "thinking": { "type": "string" },
+            "happy": { "type": "string" },
+            "surprised": { "type": "string" },
+            "sleepy": { "type": "string" },
+            "tool": { "type": "string" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "reactions": {
+      "type": "object",
+      "description": "可选：点击交互（戳/连击/双击/拖动/发消息）的表情与台词。没写或写得不合法 → 用客户端内置默认池；见 docs/PET.md 第 12 节。服务端按 src/services/pet-packs.js 的 validateReactions 浅校验：expr 的键只限格式（字母开头，字母/数字/下划线/短横线，最长 32），表情名不存在的只给 warning、渲染端回落 default。",
+      "properties": {
+        "expr": {
+          "type": "object",
+          "description": "反应类型 → expressions 里的表情键名（常用键：poke / shy / angry / dead / double / drag / wake；写其它键只要格式合法也不报错，渲染端认得的才会读到）",
+          "propertyNames": { "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,31}$" },
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "lines": {
+          "type": "object",
+          "description": "反应类型 → 台词数组（每类最多 30 句，每句最多 200 字；空串/超长/非字符串项在渲染端忽略；整类没写或全不合法 → 用内置默认池）。常用类别：poke 通用戳；pokeHead / pokeFace / pokeBody / pokeTail 按部位；tired 精力=困时的普通戳；shy / angry / dead / wake；double / drag；sayWait（输入框发出去后的回话）/ sayDone",
+          "propertyNames": { "pattern": "^[a-z0-9_]{1,32}$" },
+          "additionalProperties": { "$ref": "#/definitions/reactionLines" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "displayScale": {
+      "type": "number",
+      "minimum": 0.4,
+      "maximum": 2.5,
+      "description": "可选：相对设置里 小/中/大 的额外缩放（默认 1）"
+    },
+    "body": {
+      "$ref": "#/definitions/rect",
+      "description": "可选：角色本体框（画布坐标）；思考泡/说话泡锚在它头顶正上方。不写则用 base 图层矩形"
+    },
+    "hit": {
+      "oneOf": [
+        { "$ref": "#/definitions/rect" },
+        {
+          "type": "object",
+          "required": ["rects"],
+          "properties": {
+            "rects": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/rect" } }
+          },
+          "additionalProperties": false
+        }
+      ],
+      "description": "可选：手写命中区（画布坐标，鼠标只在这些矩形里点到角色）。不写则由客户端按 base 图不透明像素自动生成轮廓命中"
+    },
+    "motion": {
+      "type": "object",
+      "description": "可选：动效开关/倍率。渲染端（页内浮层/桌面窗口）按这里覆盖内置 CSS 动效；当前页内浮层先读内置默认值，字段已校验并原样保留",
+      "properties": {
+        "enabled": { "type": "boolean", "description": "总开关：false = 全不动" },
+        "breathe": { "type": "boolean", "description": "待机呼吸" },
+        "sway": { "type": "boolean", "description": "待机轻摆" },
+        "talk": { "type": "boolean", "description": "说话时晃动" },
+        "think": { "type": "boolean", "description": "思考时晃动" },
+        "tool": { "type": "boolean", "description": "用工具时晃动" },
+        "sleep": { "type": "boolean", "description": "困了时缓慢起伏" },
+        "poke": { "type": "boolean", "description": "单击/双击时弹一下" },
+        "jump": { "type": "boolean", "description": "双击跳一下" },
+        "speed": { "type": "number", "minimum": 0.25, "maximum": 4, "description": "速度倍率（1 = 原速）" },
+        "amplitude": { "type": "number", "minimum": 0, "maximum": 2, "description": "幅度倍率（1 = 原幅度，0 = 不动）" }
+      },
+      "additionalProperties": false
+    },
+    "sprites": {
+      "type": "object",
+      "description": "可选：原图路径 → 预缩放小图路径（2× 显示宽度，LANCZOS 缩小更清晰）。不写或不列某张图就用原图",
+      "additionalProperties": { "type": "string", "pattern": "^(?!/)(?!.*\\.\\.)(?![a-zA-Z][a-zA-Z0-9+.-]*:).*$" },
+      "propertyNames": { "pattern": "^(?!/)(?!.*\\.\\.)(?![a-zA-Z][a-zA-Z0-9+.-]*:).*$" }
+    },
+    "voice": {
+      "type": "object",
+      "description": "预留：语音合成参数（当前窗口不播放语音）",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "engine": { "type": "string" },
+        "voiceId": { "type": "string" },
+        "style": { "type": "string" },
+        "volume": { "type": "number", "minimum": 0, "maximum": 4 }
+      },
+      "additionalProperties": false
+    },
+    "copyright": { "type": "string" },
+    "license": { "type": "string" },
+    "credits": { "type": "string" }
+  },
+  "additionalProperties": true,
+  "definitions": {
+    "rect": {
+      "type": "object",
+      "description": "画布坐标矩形：x/y ≥ 0，w/h > 0，且不超出 canvas",
+      "required": ["x", "y", "w", "h"],
+      "properties": {
+        "x": { "type": "number", "minimum": 0 },
+        "y": { "type": "number", "minimum": 0 },
+        "w": { "type": "number", "exclusiveMinimum": 0 },
+        "h": { "type": "number", "exclusiveMinimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "color": {
+      "type": "string",
+      "pattern": "^(#[0-9a-fA-F]{3,8}|rgba?\\([^;{}]{1,80}\\)|[a-zA-Z]{3,20})$"
+    },
+    "reactionLines": {
+      "type": "array",
+      "description": "一类反应的台词池：最多 30 句，每句最多 200 字（与服务端 validateReactions 一致；空串不报错、渲染端忽略）",
+      "maxItems": 30,
+      "items": { "type": "string", "maxLength": 200 }
+    },
+    "layer": {
+      "oneOf": [
+        { "type": "string", "description": "图片相对路径（同画布、透明 PNG）" },
+        {
+          "type": "object",
+          "required": ["src"],
+          "properties": {
+            "src": { "type": "string", "pattern": "^(?!/)(?!.*\\.\\.)(?![a-zA-Z][a-zA-Z0-9+.-]*:).*$" },
+            "x": { "type": "number" },
+            "y": { "type": "number" },
+            "w": { "type": "number", "exclusiveMinimum": 0 },
+            "h": { "type": "number", "exclusiveMinimum": 0 },
+            "pressedSrc": { "type": "string" },
+            "pressedOffset": {
+              "type": "object",
+              "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "handLayer": {
+      "oneOf": [
+        { "type": "string" },
+        {
+          "type": "object",
+          "required": ["src"],
+          "properties": {
+            "src": { "type": "string" },
+            "x": { "type": "number" },
+            "y": { "type": "number" },
+            "w": { "type": "number", "exclusiveMinimum": 0 },
+            "h": { "type": "number", "exclusiveMinimum": 0 },
+            "pressedSrc": { "type": "string" },
+            "pressedOffset": {
+              "type": "object",
+              "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

@@ -1,8 +1,9 @@
 /**
  * 自更新：check() 比较本地 package.json 与远端版本；run() 按 mode 执行（none 只给指引 / git / command）。
  * 只在用户点按钮时执行 run()；模型只能 check。
+ * 默认安全：默认 mode='none'，不动插件目录。git / command 会真的改插件目录，
+ * 必须由调用方显式传 { confirm: true } 才执行；否则只返回 needsConfirm 的提示与风险说明。
  */
-import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { truncate } from '../util/text.js';
@@ -73,21 +74,41 @@ export class SelfUpdateService {
     }
   }
 
-  async run() {
+  async run(options = {}) {
     const cfg = this.config;
     if (cfg.enabled === false) return { ok: false, message: '自更新已关闭' };
-    const timeout = Math.max(1000, Number(cfg.timeoutMs) || 60000);
-    if (cfg.mode === 'git') return spawnProcess('git', ['-C', this.root, 'pull', '--ff-only'], this.root, timeout);
-    if (cfg.mode === 'command') {
+    const mode = String(cfg.mode || 'none');
+    if (mode === 'git' || mode === 'command') {
+      // 这两种模式会真的改插件目录（git pull 覆盖文件 / 执行自定义命令），必须先明确确认
+      if (options?.confirm !== true) {
+        return {
+          ok: false,
+          needsConfirm: true,
+          mode,
+          message:
+            mode === 'git'
+              ? 'selfUpdate.mode=git 会对插件目录执行 git pull --ff-only，真的改动插件文件。确认执行请再调一次并带 confirm:true。'
+              : 'selfUpdate.mode=command 会在插件目录执行 selfUpdate.command，真的改动插件目录/环境。确认执行请再调一次并带 confirm:true。',
+          risk: '会改插件目录里的文件，可能导致当前版本被覆盖或与本地修改冲突；执行前请自行备份，更新后需重启 DSH 生效。',
+          instructions: '不想改插件目录：把 selfUpdate.mode 改回 none，改用 DSH 的 Plugins 页更新/重装。',
+        };
+      }
+      const timeout = Math.max(1000, Number(cfg.timeoutMs) || 60000);
+      if (mode === 'git') {
+        const res = await spawnProcess('git', ['-C', this.root, 'pull', '--ff-only'], this.root, timeout);
+        return { ...res, mode };
+      }
       const command = String(cfg.command || '').trim();
-      if (!command) return { ok: false, message: 'selfUpdate.mode=command 但没有配 selfUpdate.command' };
+      if (!command) return { ok: false, mode, message: 'selfUpdate.mode=command 但没有配 selfUpdate.command' };
       const file = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
       const args = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command];
-      return spawnProcess(file, args, this.root, timeout);
+      const res = await spawnProcess(file, args, this.root, timeout);
+      return { ...res, mode };
     }
     return {
       ok: false,
-      message: 'mode=none：不在插件内自动更新。请在 DSH 的 Plugins 页更新/重装，或把 selfUpdate.mode 设为 git / command。',
+      mode: 'none',
+      message: 'mode=none：不在插件内自动更新（不会动插件目录）。请在 DSH 的 Plugins 页更新/重装。',
       instructions: 'Plugins → Add plugin → 选择本插件目录（或重新 install_bundle）；更新后重启 DSH。',
     };
   }

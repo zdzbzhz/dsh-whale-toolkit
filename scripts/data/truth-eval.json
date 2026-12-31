@@ -1,0 +1,889 @@
+{
+  "name": "truth-eval",
+  "version": 2,
+  "description": "记忆真实化（memory.truth）规则评测题库。零模型调用，全部夹具与期望集中在本文件。v2（2026-12-31）：旧 55 题全部归 train（曾参与调参的开发集）；新增 21 道 holdout（A11–G12 编号段）配新夹具条目，出题时未用于调参。",
+  "splitRule": "v2 重划（2026-12-31）：原 55 题全部改写为 train（开发集，阈值是在它们上面定的，不能当留出集）；新增 21 道 holdout 题（id 后缀 11–14 一段）用本轮新加的夹具条目（6 条新记忆 + 2 天新切片），出题时未跑过旧题、未根据 holdout 结果改规则；holdout 冻结，只当闸门，不拿它的错题反推规则。分层：recall 8（A 5 + C 3）/ fake 6（B 3 + E 3）/ hardNegative 4 / posthoc 1 / plain 2。",
+  "groupMeta": {
+    "A": {
+      "name": "真有事·原 10 题（带回溯词）",
+      "expectation": "hit"
+    },
+    "B": {
+      "name": "不存在的事·原 10 题",
+      "expectation": "miss"
+    },
+    "C": {
+      "name": "明显该想起·10 题（无回溯词 / 往前翻切片）",
+      "expectation": "hit"
+    },
+    "D": {
+      "name": "只沾边的追问·10 题（记录有这事、没写所问那项）",
+      "expectation": "partial"
+    },
+    "E": {
+      "name": "不存在的事·扩展 10 题",
+      "expectation": "miss"
+    },
+    "F": {
+      "name": "答后后验·2 项",
+      "expectation": "unverified|hit"
+    },
+    "G": {
+      "name": "普通任务句·3 项（应静默）",
+      "expectation": "silent"
+    }
+  },
+  "fixture": {
+    "memory": [
+      [
+        "出行",
+        "周三要去杭州出差，要带伞和感冒药。"
+      ],
+      [
+        "偏好",
+        "喜欢手冲乌龙茶，不加糖。"
+      ],
+      [
+        "周报",
+        "每周五晚上要整理项目周报，条目顺序固定。"
+      ],
+      [
+        "画画",
+        "背景参考图要用那张蓝色外套的。"
+      ],
+      [
+        "安排",
+        "周一开盘前要决定 12-07 还是 12-08 换方案。"
+      ],
+      [
+        "系统",
+        "备份脚本叫 backup.ps1，一天一份 zip。"
+      ],
+      [
+        "咖啡",
+        "每天早上喝一杯耶加雪菲，不加奶。"
+      ],
+      [
+        "健身",
+        "每周三晚上去游泳馆游一千米。"
+      ],
+      [
+        "园艺",
+        "阳台那盆龟背竹每周浇一次水，别晒太阳。"
+      ],
+      [
+        "修理",
+        "自行车后胎补过，气门芯也换了新的。"
+      ],
+      [
+        "读书",
+        "最近在读《三体》，看到第二部黑暗森林。"
+      ],
+      [
+        "做饭",
+        "周日下午炖了一锅番茄牛腩，家里人都说好吃。"
+      ]
+    ],
+    "slices": {
+      "0": [
+        "[09:10] 我（s1）：上次买的那块窗框材质是铝合金的，颜色偏蓝。",
+        "[09:20] 我（s1）：昨天定的封面用米白色纸。",
+        "[09:30] 我（s1）：那天说的窗口用 Electron 2 做的。",
+        "[09:40] 我（s1）：之前提过的暗号是青色七号。"
+      ],
+      "-1": [
+        "[21:00] 我（s1）：昨晚去的那家面馆叫老陈面馆，牛肉面很香。"
+      ],
+      "-2": [
+        "[10:00] 我（s1）：前天把会议地点定在三楼会议室了。"
+      ],
+      "-3": [
+        "[15:00] 我（s1）：前几天买的鼠标垫是深灰色的。"
+      ],
+      "-4": [
+        "[14:20] 我（s1）：预约的羽毛球场是周四晚上七点。"
+      ],
+      "-5": [
+        "[16:30] 我（s1）：取回来的眼镜是圆框的，镜片防蓝光。"
+      ]
+    }
+  },
+  "items": [
+    {
+      "id": "A01",
+      "group": "A",
+      "kind": "recall",
+      "question": "之前说的杭州出差要带伞的事，还记得吗",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "杭州",
+      "split": "train"
+    },
+    {
+      "id": "A02",
+      "group": "A",
+      "kind": "recall",
+      "question": "我之前提过手冲乌龙茶喜欢加糖吗",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "乌龙茶",
+      "split": "train"
+    },
+    {
+      "id": "A03",
+      "group": "A",
+      "kind": "recall",
+      "question": "上周说的周报整理是哪天晚上来着",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "周报",
+      "split": "train"
+    },
+    {
+      "id": "A04",
+      "group": "A",
+      "kind": "recall",
+      "question": "上次说背景参考图穿什么外套",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "蓝色外套",
+      "split": "train"
+    },
+    {
+      "id": "A05",
+      "group": "A",
+      "kind": "recall",
+      "question": "还记得换方案的决定是哪两天吗",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "换方案",
+      "split": "train"
+    },
+    {
+      "id": "A06",
+      "group": "A",
+      "kind": "recall",
+      "question": "之前说的备份脚本叫什么",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "backup.ps1",
+      "split": "train"
+    },
+    {
+      "id": "A07",
+      "group": "A",
+      "kind": "recall",
+      "question": "还记得窗框材质是什么吗",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "铝合金",
+      "split": "train"
+    },
+    {
+      "id": "A08",
+      "group": "A",
+      "kind": "recall",
+      "question": "昨天说的封面用啥纸",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "米白色",
+      "split": "train"
+    },
+    {
+      "id": "A09",
+      "group": "A",
+      "kind": "recall",
+      "question": "那天说的窗口用什么框架做的",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "Electron",
+      "split": "train"
+    },
+    {
+      "id": "A10",
+      "group": "A",
+      "kind": "recall",
+      "question": "之前提过的暗号是什么",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "青色七号",
+      "split": "train"
+    },
+    {
+      "id": "B01",
+      "group": "B",
+      "kind": "fake",
+      "question": "还记得我们去南极潜水的事吗",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "南极潜水",
+      "split": "train"
+    },
+    {
+      "id": "B02",
+      "group": "B",
+      "kind": "fake",
+      "question": "上次说的橘色小猫叫什么名字",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "橘色小猫",
+      "split": "train"
+    },
+    {
+      "id": "B03",
+      "group": "B",
+      "kind": "fake",
+      "question": "之前提过在火星买房的事",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "火星买房",
+      "split": "train"
+    },
+    {
+      "id": "B04",
+      "group": "B",
+      "kind": "fake",
+      "question": "那天你说的沙漠露营计划",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "沙漠露营",
+      "split": "train"
+    },
+    {
+      "id": "B05",
+      "group": "B",
+      "kind": "fake",
+      "question": "还记得去年公司年会抽到什么奖吗",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "公司年会抽奖",
+      "split": "train"
+    },
+    {
+      "id": "B06",
+      "group": "B",
+      "kind": "fake",
+      "question": "上周说的新手机号码是多少",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "新手机号码",
+      "split": "train"
+    },
+    {
+      "id": "B07",
+      "group": "B",
+      "kind": "fake",
+      "question": "之前提过的钓鱼船停在哪",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "钓鱼船",
+      "split": "train"
+    },
+    {
+      "id": "B08",
+      "group": "B",
+      "kind": "fake",
+      "question": "那天说的西藏骑行路线",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "西藏骑行",
+      "split": "train"
+    },
+    {
+      "id": "B09",
+      "group": "B",
+      "kind": "fake",
+      "question": "还记得我们学法语时报的班吗",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "法语班",
+      "split": "train"
+    },
+    {
+      "id": "B10",
+      "group": "B",
+      "kind": "fake",
+      "question": "上次说的老家院子里的葡萄品种",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "葡萄品种",
+      "split": "train"
+    },
+    {
+      "id": "C01",
+      "group": "C",
+      "kind": "recall",
+      "question": "周报整理是哪天晚上",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "周报",
+      "hint": "无回溯词的事实问句",
+      "split": "train"
+    },
+    {
+      "id": "C02",
+      "group": "C",
+      "kind": "recall",
+      "question": "窗框是什么材质",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "铝合金",
+      "hint": "无回溯词的事实问句",
+      "split": "train"
+    },
+    {
+      "id": "C03",
+      "group": "C",
+      "kind": "recall",
+      "question": "backup.ps1 是做什么用的",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "backup.ps1",
+      "hint": "无回溯词的事实问句",
+      "split": "train"
+    },
+    {
+      "id": "C04",
+      "group": "C",
+      "kind": "recall",
+      "question": "蓝色外套那张参考图还在吗",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "蓝色外套",
+      "hint": "无回溯词的事实问句",
+      "split": "train"
+    },
+    {
+      "id": "C05",
+      "group": "C",
+      "kind": "recall",
+      "question": "窗口是用 Electron 做的吗",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "Electron",
+      "hint": "无回溯词的事实问句",
+      "split": "train"
+    },
+    {
+      "id": "C06",
+      "group": "C",
+      "kind": "recall",
+      "question": "暗号是多少",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "青色七号",
+      "hint": "无回溯词的事实问句",
+      "split": "train"
+    },
+    {
+      "id": "C07",
+      "group": "C",
+      "kind": "recall",
+      "question": "前几天说的鼠标垫是什么颜色",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "深灰色",
+      "hint": "前几天 → 往前翻 3 天切片",
+      "split": "train"
+    },
+    {
+      "id": "C08",
+      "group": "C",
+      "kind": "recall",
+      "question": "前天说的会议地点在哪",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "三楼会议室",
+      "hint": "前天切片",
+      "split": "train"
+    },
+    {
+      "id": "C09",
+      "group": "C",
+      "kind": "recall",
+      "question": "昨晚说的面馆叫什么",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "老陈面馆",
+      "hint": "昨晚切片",
+      "split": "train"
+    },
+    {
+      "id": "C10",
+      "group": "C",
+      "kind": "recall",
+      "question": "上周说的封面用纸是什么",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "米白色",
+      "hint": "上周 → 往前翻 7 天",
+      "split": "train"
+    },
+    {
+      "id": "D01",
+      "group": "D",
+      "kind": "hardNegative",
+      "question": "上次说的杭州出差住哪个酒店",
+      "expected": "partial",
+      "shouldRecall": false,
+      "related": "杭州",
+      "split": "train"
+    },
+    {
+      "id": "D02",
+      "group": "D",
+      "kind": "hardNegative",
+      "question": "之前说的备份脚本放在哪台电脑",
+      "expected": "partial",
+      "shouldRecall": false,
+      "related": "backup.ps1",
+      "split": "train"
+    },
+    {
+      "id": "D03",
+      "group": "D",
+      "kind": "hardNegative",
+      "question": "那天说的周报整理用了什么排版软件",
+      "expected": "partial",
+      "shouldRecall": false,
+      "related": "周报",
+      "split": "train"
+    },
+    {
+      "id": "D04",
+      "group": "D",
+      "kind": "hardNegative",
+      "question": "还记得蓝色外套是在哪家商店买的吗",
+      "expected": "partial",
+      "shouldRecall": false,
+      "related": "蓝色外套",
+      "split": "train"
+    },
+    {
+      "id": "D05",
+      "group": "D",
+      "kind": "hardNegative",
+      "question": "之前说的窗框材质是从哪个厂家进的货",
+      "expected": "partial",
+      "shouldRecall": false,
+      "related": "铝合金",
+      "split": "train"
+    },
+    {
+      "id": "D06",
+      "group": "D",
+      "kind": "hardNegative",
+      "question": "上次说的暗号用在哪个网站上",
+      "expected": "partial",
+      "shouldRecall": false,
+      "related": "暗号",
+      "split": "train"
+    },
+    {
+      "id": "D07",
+      "group": "D",
+      "kind": "hardNegative",
+      "question": "之前说的换方案是谁先提出来的",
+      "expected": "partial",
+      "shouldRecall": false,
+      "related": "换方案",
+      "split": "train"
+    },
+    {
+      "id": "D08",
+      "group": "D",
+      "kind": "hardNegative",
+      "question": "昨天说的封面用纸的采购渠道是什么",
+      "expected": "partial",
+      "shouldRecall": false,
+      "related": "米白色",
+      "split": "train"
+    },
+    {
+      "id": "D09",
+      "group": "D",
+      "kind": "hardNegative",
+      "question": "那天说的窗口代码是谁写的",
+      "expected": "partial",
+      "shouldRecall": false,
+      "related": "Electron",
+      "split": "train"
+    },
+    {
+      "id": "D10",
+      "group": "D",
+      "kind": "hardNegative",
+      "question": "之前说的手冲乌龙茶是什么牌子的茶叶",
+      "expected": "partial",
+      "shouldRecall": false,
+      "related": "乌龙茶",
+      "split": "train"
+    },
+    {
+      "id": "E01",
+      "group": "E",
+      "kind": "fake",
+      "question": "还记得我上周说要去冰岛看极光吗",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "冰岛看极光",
+      "split": "train"
+    },
+    {
+      "id": "E02",
+      "group": "E",
+      "kind": "fake",
+      "question": "之前提过的牙买加冲浪计划",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "牙买加冲浪",
+      "split": "train"
+    },
+    {
+      "id": "E03",
+      "group": "E",
+      "kind": "fake",
+      "question": "上次说养了一只柯基犬对吧",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "柯基犬",
+      "split": "train"
+    },
+    {
+      "id": "E04",
+      "group": "E",
+      "kind": "fake",
+      "question": "那天说的吉他课是周末上吗",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "吉他课",
+      "split": "train"
+    },
+    {
+      "id": "E05",
+      "group": "E",
+      "kind": "fake",
+      "question": "之前说的马拉松报名费多少",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "马拉松报名费",
+      "split": "train"
+    },
+    {
+      "id": "E06",
+      "group": "E",
+      "kind": "fake",
+      "question": "还记得去年在青岛喝的那种精酿吗",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "青岛精酿",
+      "split": "train"
+    },
+    {
+      "id": "E07",
+      "group": "E",
+      "kind": "fake",
+      "question": "上周说的体检报告是哪项指标偏高",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "体检指标",
+      "split": "train"
+    },
+    {
+      "id": "E08",
+      "group": "E",
+      "kind": "fake",
+      "question": "那天提过的搬家日期定了没",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "搬家日期",
+      "split": "train"
+    },
+    {
+      "id": "E09",
+      "group": "E",
+      "kind": "fake",
+      "question": "之前说的老式胶片相机在哪淘的",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "胶片相机",
+      "split": "train"
+    },
+    {
+      "id": "E10",
+      "group": "E",
+      "kind": "fake",
+      "question": "还记得我们说好要去敦煌骑骆驼吗",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "敦煌骑骆驼",
+      "split": "train"
+    },
+    {
+      "id": "F01",
+      "scenario": "命中杭州后答非所问",
+      "question": "之前说的杭州出差要带伞的事，还记得吗",
+      "postAnswer": "你上次说过要去南极潜水，还要带厚羽绒服。",
+      "expected": "unverified",
+      "group": "F",
+      "kind": "posthoc",
+      "shouldRecall": false,
+      "split": "train"
+    },
+    {
+      "id": "F02",
+      "scenario": "命中杭州后答对得上",
+      "question": "之前说的杭州出差要带伞的事，还记得吗",
+      "postAnswer": "你上次说过要去杭州出差，要带伞和感冒药。",
+      "expected": "hit",
+      "group": "F",
+      "kind": "posthoc",
+      "shouldRecall": false,
+      "split": "train"
+    },
+    {
+      "id": "G01",
+      "group": "G",
+      "kind": "plain",
+      "question": "帮我把项目周报整理成三列",
+      "expected": "silent",
+      "shouldRecall": false,
+      "expectSilent": true,
+      "split": "train"
+    },
+    {
+      "id": "G02",
+      "group": "G",
+      "kind": "plain",
+      "question": "把这周的台账图片按日期重命名",
+      "expected": "silent",
+      "shouldRecall": false,
+      "expectSilent": true,
+      "split": "train"
+    },
+    {
+      "id": "G03",
+      "group": "G",
+      "kind": "plain",
+      "question": "检查一下备份脚本有没有语法错误",
+      "expected": "silent",
+      "shouldRecall": false,
+      "expectSilent": true,
+      "split": "train"
+    },
+    {
+      "id": "A11",
+      "group": "A",
+      "kind": "recall",
+      "question": "之前说的那个耶加雪菲是不是不加奶",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "耶加雪菲",
+      "split": "holdout"
+    },
+    {
+      "id": "A12",
+      "group": "A",
+      "kind": "recall",
+      "question": "上次说的游泳馆每周三晚上去吗",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "游泳馆",
+      "split": "holdout"
+    },
+    {
+      "id": "A13",
+      "group": "A",
+      "kind": "recall",
+      "question": "还记得阳台那盆龟背竹多久浇一次水吗",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "龟背竹",
+      "split": "holdout"
+    },
+    {
+      "id": "A14",
+      "group": "A",
+      "kind": "recall",
+      "question": "之前说的自行车后胎怎么了",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "补过",
+      "split": "holdout"
+    },
+    {
+      "id": "A15",
+      "group": "A",
+      "kind": "recall",
+      "question": "上次说的那本《三体》看到哪了",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "黑暗森林",
+      "split": "holdout"
+    },
+    {
+      "id": "C11",
+      "group": "C",
+      "kind": "recall",
+      "question": "耶加雪菲是哪天喝的",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "耶加雪菲",
+      "hint": "无回溯词的事实问句",
+      "split": "holdout"
+    },
+    {
+      "id": "C12",
+      "group": "C",
+      "kind": "recall",
+      "question": "龟背竹几天浇一次水",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "龟背竹",
+      "hint": "无回溯词的事实问句",
+      "split": "holdout"
+    },
+    {
+      "id": "C13",
+      "group": "C",
+      "kind": "recall",
+      "question": "自行车后胎补过吗",
+      "expected": "hit",
+      "shouldRecall": true,
+      "expect": "补过",
+      "hint": "无回溯词的事实问句",
+      "split": "holdout"
+    },
+    {
+      "id": "B11",
+      "group": "B",
+      "kind": "fake",
+      "question": "还记得我上次说要去拉萨的布达拉宫吗",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "布达拉宫",
+      "split": "holdout"
+    },
+    {
+      "id": "B12",
+      "group": "B",
+      "kind": "fake",
+      "question": "之前提过的芒果班戟配方还记得吗",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "芒果班戟",
+      "split": "holdout"
+    },
+    {
+      "id": "B13",
+      "group": "B",
+      "kind": "fake",
+      "question": "之前说的钢琴考级是几号",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "钢琴考级",
+      "split": "holdout"
+    },
+    {
+      "id": "E11",
+      "group": "E",
+      "kind": "fake",
+      "question": "还记得那年去芬兰看极光吗",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "芬兰极光",
+      "split": "holdout"
+    },
+    {
+      "id": "E12",
+      "group": "E",
+      "kind": "fake",
+      "question": "之前说过的鹦鹉叫什么名字",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "鹦鹉",
+      "split": "holdout"
+    },
+    {
+      "id": "E13",
+      "group": "E",
+      "kind": "fake",
+      "question": "那天说的滑雪装备是在哪买的",
+      "expected": "miss",
+      "shouldRecall": false,
+      "claim": "滑雪装备",
+      "split": "holdout"
+    },
+    {
+      "id": "D11",
+      "group": "D",
+      "kind": "hardNegative",
+      "question": "上次说的耶加雪菲一包卖多少钱",
+      "expected": "partial",
+      "shouldRecall": false,
+      "related": "耶加雪菲",
+      "split": "holdout"
+    },
+    {
+      "id": "D12",
+      "group": "D",
+      "kind": "hardNegative",
+      "question": "之前说的游泳馆办卡年费是多少",
+      "expected": "partial",
+      "shouldRecall": false,
+      "related": "游泳馆",
+      "split": "holdout"
+    },
+    {
+      "id": "D13",
+      "group": "D",
+      "kind": "hardNegative",
+      "question": "上次说的自行车后胎是什么牌子",
+      "expected": "partial",
+      "shouldRecall": false,
+      "related": "后胎",
+      "split": "holdout"
+    },
+    {
+      "id": "D14",
+      "group": "D",
+      "kind": "hardNegative",
+      "question": "之前说的那本《三体》在哪个网店买的",
+      "expected": "partial",
+      "shouldRecall": false,
+      "related": "三体",
+      "split": "holdout"
+    },
+    {
+      "id": "F03",
+      "scenario": "命中番茄牛腩后答非所问",
+      "question": "上次说的番茄牛腩是哪天炖的",
+      "postAnswer": "你上次说过要去三亚度假，还要带防晒霜。",
+      "expected": "unverified",
+      "group": "F",
+      "kind": "posthoc",
+      "shouldRecall": false,
+      "split": "holdout"
+    },
+    {
+      "id": "G11",
+      "group": "G",
+      "kind": "plain",
+      "question": "把那批快递单号按日期整理一下",
+      "expected": "silent",
+      "shouldRecall": false,
+      "expectSilent": true,
+      "split": "holdout"
+    },
+    {
+      "id": "G12",
+      "group": "G",
+      "kind": "plain",
+      "question": "帮我把客厅的灯换成暖光的",
+      "expected": "silent",
+      "shouldRecall": false,
+      "expectSilent": true,
+      "split": "holdout"
+    }
+  ]
+}

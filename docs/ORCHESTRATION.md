@@ -9,7 +9,7 @@
 
 - 子代理仍用 DSH 自带：`subagent` / `subagent_fork` / `send_message` / `list_agents` / `wait_agent`（以及可选的 `workflow`）。
 - 共享任务板用鲸鱼工具箱自己的 `guizhou_orch_*`（落在插件数据目录的 JSON 文件里），**不依赖** `team_task_*`、不依赖 Team 模式。
-- 可选增强：宿主有 `ctx.subagents` 服务且调用方是 Lead（子代理树根）时，`guizhou_orch_dispatch mode="auto"` 直接调用 `startActivation()` 派子代理；任何条件不满足就自动退回「指令 + 状态跟踪」。
+- 可选增强：宿主有 `ctx.subagents` 服务、调用方是 live agent、没到宿主深度上限且提供方可用时，`guizhou_orch_dispatch mode="auto"` 直接调用 `startActivation()` 派子代理；任何条件不满足就自动退回「指令 + 状态跟踪」。
 
 所以这个模块**永远有一种模式可用**（指令模式），不会因为没开 Team 模式、没有 subagents 服务或子代理身份而崩。
 
@@ -17,24 +17,24 @@
 
 | | 指令 + 状态跟踪（instruct，默认） | 自动派发（auto，`mode="auto"`） |
 |---|---|---|
-| 怎么派 | 生成「给 Lead 的操作指令」：派谁、任务是什么、怎么验收、整段子代理 prompt；Lead 用 `subagent` 工具自己发 | 插件调 `ctx.subagents.startActivation({ provider, label, name, prompt:[{type:'text',text}], parent, delivery:'parent', maxDepth:1 })` |
-| 需要什么 | 只要插件、会话 | `ctx.subagents` 服务 + 当前 agent 是子代理树根（`rootOf(agent) === agent`）+ `spawn`（或 `fork`）提供方 |
+| 怎么派 | 生成「给 Lead 的操作指令」：派谁、任务是什么、怎么验收、整段子代理 prompt；Lead 用 `subagent` 工具自己发 | 插件调 `ctx.subagents.startActivation({ provider, label, name, prompt:[{type:'text',text}], parent, delivery:'parent', maxDepth:当前深度+1 })` |
+| 需要什么 | 只要插件、会话 | `ctx.subagents` 服务 + 当前会话的 live agent（`exec.agent`，不要求是树根）+ `spawn`（或 `fork`）提供方 + 当前深度未到宿主上限 |
 | 失败时 | — | 返回 `没自动派成：<原因>` + 同一份指令（不抛错） |
 | 任务状态 | 派发本身**不改**任务状态；等子代理调 `guizhou_orch_advance(action="start")` 等 | 同左；成功后记 `task.dispatch` / `task.agent`，同一状态不重复派 |
 
 Team 模式（根会话「模型与推理等级」菜单里的「使用智能体团队」）：
 
 - 开不开都不影响 `guizhou_orch_*`。`guizhou_orch_status` / `guizhou_orch_dispatch` 会输出一行 `Team 模式：已开启/未开启/宿主没有 agentTeams 服务/查不到...`。
-- 开了 Team 时 `team_task_*` 仍可用，但**不自动同步**到本编排的任务板（避免双写冲突）。自测只在假服务上验过 `isEnabled` 的读取与提示文案。
+- 开了 Team 时 `team_task_*` 仍可用，且**任务板会镜像到 Team 任务**（`guizhou_orch_create/plan/status/advance/review/finish/dispatch` 时自动同步，见 §12）；Team 侧被标完成只写提醒、不反改编排状态（编排以互审通过为准）。Team 模式的探测与镜像自测都在假服务上验过。
 
 ### 自动派发的守卫（按顺序检查）
 
 1. `subagents.startActivation` 不是函数 → 降级，原因：宿主没有 subagents 服务。
 2. 没有 live agent（`exec.agent.session.id` 缺失）→ 降级。
-3. `subagents.rootOf(agent) !== agent`（不是树根 / 判断失败）→ 降级（「只有 Lead 能自动派发；子代理不嵌套」）。
+3. 深度：`agentDepthOf(agent)` 读 `agent.session.header.delegationDepth`（再看 `agent.options.subagentDepth`），取大者；宿主有 `resolveMaxDepth(undefined)` 且 `当前深度 >= 上限` → 降级（「宿主的子代理深度上限已到」）。
 4. 提供方：`providers.has('spawn')` 优先，否则 `providers.has('fork')`；都没有 → 降级。
 5. 调用 `startActivation`，名字用 `suggestedAgentName(task, role)`；遇 `DUPLICATE_AGENT_NAME` 依次试 `-2`、`-3`；其它错误直接降级。
-6. `maxDepth: 1`：派出的子代理（深度 1）不能再派孙代理。子代理 prompt 里也明确写「不要再调用 subagent / subagent_fork / workflow」。
+6. `maxDepth = 当前深度 + 1`（有宿主上限时再取 `min(..., 上限)`）：根 agent 派出的子代理仍是 `maxDepth=1`；子代理（深度 1）派出的孙代理是 `maxDepth=2`。**不要求调用方是树根**——真实 DSH 的 `startActivation` 只校验 `parent` 是 exact live agent（宿主自带 `subagent` 工具也是把同一个 `exec.agent` 原样当 parent），深度由宿主 session header 管。子代理 prompt 里仍明确写「不要再调用 subagent / subagent_fork / workflow」。
 
 ## 3. 数据模型
 
@@ -157,8 +157,8 @@ Team 模式（根会话「模型与推理等级」菜单里的「使用智能体
 - 上限：`maxParallel`（默认 3，硬顶 8）、`maxRounds`（默认 2，硬顶 10）、`maxTasks`（默认 20，硬顶 50）、`maxOpen`（默认 20，同一 owner 同时 active 的协作任务数）。模块级配置来自 manifest `configSchema`：`modules.orchestration.config.{maxParallel,maxRounds,maxTasks,maxOpen}`，默认值在 `MODULE_SCHEMA_EXTRA.orchestration`。
 - 不自动 `git commit` / `git push`，不改写任何文件——整个模块只读/写自己的 JSON 状态。
 - 写作用域只提示；不锁文件。
-- 不嵌套：自动派发只允许树根（Lead）；`maxDepth: 1`；prompt 禁止子代理再派。
-- 失败/不可用一律降级：subagents/agentTeams 服务缺失、不是树根、提供方缺失、名字冲突重试耗尽、startActivation 抛错 → 要么降级为指令，要么返回提示；不让工具崩。
+- 不无界嵌套：`maxDepth = 当前深度 + 1`（根 → 子代理 `maxDepth=1`；子代理 → 孙代理 `maxDepth=2`），且受宿主 `resolveMaxDepth` 配置上限约束；prompt 禁止子代理再派。
+- 失败/不可用一律降级：subagents/agentTeams 服务缺失、没有 live agent、深度到宿主上限、提供方缺失、名字冲突重试耗尽、startActivation 抛错 → 要么降级为指令，要么返回提示；不让工具崩。
 - 日志上限 200 条、任务 history 上限 30 条、`submitSummary` 截 1000 字，避免长会话把 JSON 撑爆。
 
 ## 9. 完整工作流示例（一句话需求 → 2–3 个子代理并行写码 + 互审）
@@ -211,15 +211,48 @@ Team 模式（根会话「模型与推理等级」菜单里的「使用智能体
 8. 分工名单兼多角色必须有 note；重名/未知角色拒绝。
 9. 模块启动、31 个工具、停用模块后清晰提示、落盘文件、重启（同 dataDir 新建 App）不丢。
 10. dispatch 指令模式、auto 在没有 subagents 服务时自动降级且不改状态、review 自动挑 reviewer（不是 coder）、全部 done 的提示。
-11. 假 subagents 服务：自动派发 spec（provider/name/prompt/parent/delivery/maxDepth）、记录 dispatch、重复 auto 不重复 spawn、不是树根不嵌套、Team 开/关提示、DUPLICATE_AGENT_NAME 重试、review 阶段派 reviewer-t1。
+11. 假 subagents 服务：自动派发 spec（provider/name/prompt/parent/delivery/maxDepth）、记录 dispatch、重复 auto 不重复 spawn、子代理（深度 1）也能派且 maxDepth=2、深度到宿主上限（resolveMaxDepth）时降级、Team 开/关提示、DUPLICATE_AGENT_NAME 重试、review 阶段派 reviewer-t1。
 12. 经 `apply()` 注册的工具走真实适配层（`ctx.get('subagents')`）自动派发，`exec.agent` 原样作 `parent`；Team 模式探测（无服务 / 关 / 开 / 抛错）。
 13. 默认 4 步计划端到端（create → planner → coder fail/pass → tester → integrator → finish）。
 
 ## 11. 限制与下一步
 
-- 自动派发只在测试替身上验证；真实 DSH 会话里 `exec.agent` 是否就是 `subagents.startActivation` 要求的 exact live agent、provider 是否支持 `maxDepth`，未实测。失败会自动降级（不会崩）。
-- 任务板不与 `team_task_*` 同步；要同步可下一步做「镜像创建 + 完成回写」，注意先解决双写冲突和 CAS revision。
-- 子代理完成后不会自动回填任务状态（完成通知不直接改任务板）；需要子代理自己调 `guizhou_orch_advance/review`，或 Lead 收到通知后代调。
+- 自动派发已在真实 DSH 会话实测（2026-12-31）：根会话（Lead）调 `guizhou_orch_dispatch(orchId="orch-2", taskId="probe", mode="auto")` → `已自动派发 subagent coder-probe（provider=spawn）`；派出的子代理自己调 `guizhou_orch_status` / `advance(start)` / `advance(submit)`，任务从 todo → doing → review，回填 summary 正常。真实 DSH 的 `startActivation` 只校验 `parent` 是 exact live agent（失败会抛 `UNAUTHORIZED: subagent creation requires the exact live parent agent`）——实测子代理（深度 1）用 `subagent` 工具派生深度 2 的子代理成功，说明 `exec.agent` 作 parent 校验能过。修复：不再要求调用方是子代理树根，改按深度设 `maxDepth = 当前深度 + 1` 并受宿主 `resolveMaxDepth` 上限约束（旧代码写死 `maxDepth: 1`，子代理调 auto 会被树根守卫拦下）。笔记：改的是 `src/services/orchestration-dispatch.js`（`agentDepthOf` + `tryAutoDispatch`）与 `dispatchCapability` 文案；已装插件要重启/重载后新代码才生效。
+- 任务板与 `team_task_*` 的同步、子代理结束自动回填由 orch-sync 补齐（2026-12-31，见 §12）：`subagent/start` / `subagent/end` 事件驱动回填（提醒 / 异常自动 failed）+ Team 任务板单向镜像（反向完成只提醒）；只在测试替身上验过，真实宿主的事件投递与 Team 模式下的 `agentTeams` 调用未实测（失败自动降级，不影响编排自己的任务板）。
+- 回填是**半自动**：子代理 `completed` 但没调 `start/submit` 时只写看板提醒，不会替它 submit；`review` 阶段 reviewer 结束但没调 `guizhou_orch_review` 同样只写提醒。自动改状态的只有「异常停止（stopReason≠completed）且任务 todo/doing → failed(`subagent_<stopReason>`)」。
 - 没有自动 merge / 冲突解决；写作用域只是启发式提示（`bash`/脚本能绕过）。
 - 没有 GUI 面板（只有工具）；下一步可加设置页里的编排看板。
 - 角色 prompt 是固定模板（中文），下一步允许 `create` 时传自定义 `rolePrompts`。
+- 没有自动 merge / 冲突解决；写作用域只是启发式提示（`bash`/脚本能绕过）。
+- 没有 GUI 面板（只有工具）；下一步可加设置页里的编排看板。
+- 角色 prompt 是固定模板（中文），下一步允许 `create` 时传自定义 `rolePrompts`。
+
+## 12. 子代理回填与 Team 任务板同步（2026-12-31，orch-sync）
+
+对应新文件 `src/services/orchestration-sync.js`（事件包装 + Team 镜像；`orchestration-dispatch.js` 尾部再导出）；服务方法在 `src/services/orchestration.js`；事件订阅在 `src/modules/factories.js` 的 `orchestrationFactory`；工具接线在 `src/tools/groups/orchestration.js`；测试 `test/orch-sync.test.mjs`（7 条，全用测试替身）。
+
+### 12.1 子代理结束自动回填（半自动）
+
+- 订阅宿主的 `subagent/start` / `subagent/end` 事件（`ctx.host.listen(..., { global: true })`）。payload：`{ runId, provider, parentSessionId, id（子会话 id）, local, stopReason, lastAssistantMessage? }`。
+- 匹配任务的顺序：`activeRun.childId` / `dispatch.childId` / `lastRun.childId`（`startActivation` 回执的 `childId`，`recordDispatch` 记下）→ `runId` → agent 名（`coder-t1` / `reviewer-t1` / `task.agent`，只在未收口且 `parentSessionId === orch.sessionId` 的协作任务里找；`subagent/start` 时经 `agents.get(id)` + `subagents.namesOf(agent)` 解析出名字）。
+- 回填规则（协作任务 active 时）：
+  - `stopReason === 'completed'`，任务还在 `todo` / `doing` → 不改状态，写 `task.backfill`（看板「↳ 回填：…」+ 下一步提示）：子代理结束了但没 `start/submit`，看 `task.lastRun.output` 后手动 `advance(submit|fail)` 或重新派；
+  - `completed`，任务在 `review` → 写提醒：审查子代理结束了但没调 `guizhou_orch_review`；`reopen` 后清掉；
+  - `stopReason !== 'completed'`（error/aborted/…），任务 `todo` / `doing` → 自动 `failed`，`failedReason = subagent_<stopReason>`（记 history `subagent.fail`）；
+  - 其它（任务已 done/failed，或协作任务已收口）→ 只记 `task.lastRun` / `task.subagentRuns`（最近 10 条）。
+  - 任何情况都清掉**这次 run** 的 `dispatch` 与 `activeRun`（同一任务之后可能有新的 reviewer run，不能误清），所以任务可被重新 `dispatch mode="auto"`。
+- `task.backfill` 在任务推进（advance 状态变化 / resolve / review）时清掉。
+- 局限：不替子代理 submit、不替 reviewer 给 verdict（那会绕过互审）；手动派的子代理只有用建议名（`coder-<taskId>` / `reviewer-<taskId>`）或名字能解析出来时才对得上。
+
+### 12.2 Team 任务板镜像（单向 + 反向提醒）
+
+- 触发：`guizhou_orch_create / plan / status / advance / review / finish / dispatch(auto 成功后)`；只有宿主有 `agentTeams` 服务、本会话 Team 模式已开启（`isEnabled(agent)`）、且调用方不是子代理（`header.origin !== 'subagent'` 且 `delegationDepth === 0`）时才真的同步；否则跳过、不输出「Team 同步」行（`Team 模式：…` 那行照旧写清现状）。
+- 新建：按拓扑序 `createTask(agent, { subject: '[orch-1/t1] 标题'（≤200）, description（目标/角色/详情/验收/依赖/写作用域/失败原因）, blockedBy: 依赖的 team 任务 id, writeScopes: 过滤成 workspace 相对路径 })`；`task.teamLink = { teamTaskId, teamRevision, teamStatus, syncedAt }`。
+- 状态映射：`todo → pending`、`doing / review → in_progress`、`done → completed`、`failed → pending`（description 里标失败原因）。动作序列（`planTeamActions`）：`pending→in_progress: claim`；`pending→completed: claim, complete`；`in_progress→pending: release`；`in_progress→completed: complete`；`completed→pending: reopen`；`completed→in_progress: reopen, claim`。每次 `updateTask` 带当前 `revision` 做 CAS（假服务里也校验 revision）。
+- 反向：Team 任务先被标 `completed` 而编排任务还没 done → 写 `task.teamSyncNotice`（看板「↳ Team 提醒：…」），**不改编排状态**（编排以 review 通过为准），镜像仍按编排状态把它对齐回去；任务推进时清掉。Team 任务被删 → 下次同步重建。
+- 摘要写进 `orch.teamSync`（`text` 形如「已镜像 2/2 个任务（新建 2 · 更新 0 · 无变化 2）」），看板显示 `Team 同步：…`；单个任务失败只记进 errors，不影响其它任务。
+- 局限：Team 模式真实开启时的 `agentTeams.*` 调用未实测；Team 任务 completed 不自动 `review pass`；Team 侧手动编辑的 subject/description 会在下次同步被编排覆盖。
+
+### 12.3 新增状态字段
+
+`task.activeRun`（{ at, childId, runId, agent, kind, round }，start/submit 清 dispatch 后仍保留）、`task.backfill`（{ at, kind, text, stopReason, agent, childId }）、`task.lastRun`（{ at, runId, childId, agent, stopReason, ok, from, to, action, output≤600 }）、`task.subagentRuns`（最近 10 条）、`task.teamLink`、`task.teamSyncNotice`；协作任务级 `teamSync`。

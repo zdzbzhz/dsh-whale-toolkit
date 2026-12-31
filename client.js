@@ -16,6 +16,8 @@ window.__ModuleLoader__.load({
     const { useState, useEffect, useCallback, useRef, useMemo } = React;
     const BASE = '/dsh-whale-toolkit';
     const inject = ['slots'];
+    /** 功能开关（客户端侧）：并行会话入口 / 桌宠浮层是否显示；apply 时从 /api/status 读一次，拿不到就默认显示。 */
+    const featureFlags = { parallel: true, pet: true };
 
     /** 情绪事件被服务端拒收（HTTP 200 但 applied:false）时的提示语。 */
     const MOOD_EVENT_HINTS = {
@@ -160,17 +162,47 @@ window.__ModuleLoader__.load({
 
     const TABS = [
       ['status', '状态'],
+      ['features', '功能'],
       ['persona', '人格核心'],
       ['memory', '记忆'],
       ['mood', '情绪'],
       ['core', '核心'],
       ['modules', '模块'],
       ['settings', '参数'],
+      ['writing', '写作'],
+      ['pet', '桌宠'],
       ['debug', '调试'],
     ];
 
     function labeled(label, node) {
       return h('label', { style: theme.field }, h('span', { style: theme.dim }, label), node);
+    }
+
+    function Switch({ on, disabled, onChange, title }) {
+      return h(
+        'button',
+        {
+          type: 'button',
+          role: 'switch',
+          'aria-checked': on ? 'true' : 'false',
+          title: title || (on ? '开' : '关'),
+          disabled: !!disabled,
+          onClick: onChange,
+          style: {
+            width: '36px', height: '20px', borderRadius: '10px', border: 'none', padding: 0,
+            position: 'relative', flex: '0 0 auto', cursor: disabled ? 'default' : 'pointer',
+            background: on ? 'var(--dsw-alias-label-primary)' : 'var(--dsw-alias-border-l2)',
+            opacity: disabled ? 0.45 : 1, transition: 'background .15s',
+          },
+        },
+        h('span', {
+          style: {
+            position: 'absolute', top: '2px', left: on ? '18px' : '2px', width: '16px', height: '16px',
+            borderRadius: '50%', background: 'var(--dsw-alias-bg-layer-1, #fff)',
+            boxShadow: '0 1px 2px rgba(0,0,0,.25)', transition: 'left .15s',
+          },
+        }),
+      );
     }
 
     function Panel() {
@@ -182,6 +214,22 @@ window.__ModuleLoader__.load({
       const [settingsSchema, setSettingsSchema] = useState(null);
       const formId = useRef(`gz-form-${Math.random().toString(36).slice(2)}`).current;
       const owner = (status && status.config && status.config.ownerId) || 'local';
+      const [writing, setWriting] = useState(null);
+      const [features, setFeatures] = useState(null);
+
+      useEffect(() => {
+        if (tab !== 'features') return;
+        request('/api/features')
+          .then((data) => setFeatures(Array.isArray(data.features) ? data.features : []))
+          .catch((e) => setError(String((e && e.message) || e)));
+      }, [tab]);
+
+      useEffect(() => {
+        if (tab !== 'writing') return;
+        request('/api/writing')
+          .then((data) => setWriting(Array.isArray(data.projects) ? data.projects : []))
+          .catch((e) => setError(String((e && e.message) || e)));
+      }, [tab]);
 
       useEffect(() => {
         if (tab !== 'settings' || settingsSchema) return;
@@ -329,21 +377,47 @@ window.__ModuleLoader__.load({
 
       function statusPane() {
         if (!status) return h('div', { style: theme.dim }, '加载中…');
-        const facts = [
-          '版本 ' + status.version,
-          '数据目录 ' + status.paths.dataDir,
-          'owner ' + status.config.ownerId,
-          '记忆 ' + (status.memory ? status.memory.active + ' 生效 / ' + status.memory.superseded + ' 取代 / ' + status.memory.deleted + ' 删除' : '—'),
-          '会话 ' + (status.session ? status.session.sessions : '—') + ' / 消息 ' + (status.session ? status.session.messages : '—'),
-          '索引 ' + (status.retrieval ? status.retrieval.chunks : '—') + ' 块',
-          '轨迹 ' + (status.traces ? status.traces.total + ' / 用上 ' + status.traces.consumed : '—'),
-          status.recovered ? '已从备份恢复 ' + status.recovered : '',
-          status.quarantined ? '检测到坏档（已隔离）' : '',
-        ].filter(Boolean);
+        const val = (v) => (v === undefined || v === null ? '—' : String(v));
+        const mem = status.memory;
+        const ses = status.session;
+        const tiles = [
+          { label: '记忆（生效）', value: mem ? mem.active : '—', sub: mem ? '取代 ' + mem.superseded + ' · 删除 ' + mem.deleted : '' },
+          { label: '会话', value: ses ? ses.sessions : '—' },
+          { label: '消息', value: ses ? ses.messages : '—' },
+          { label: '索引块', value: status.retrieval ? status.retrieval.chunks : '—' },
+          { label: '召回轨迹', value: status.traces ? status.traces.total : '—', sub: status.traces ? '用上 ' + status.traces.consumed : '' },
+        ];
+        const tileStyle = { border: '1px solid var(--dsw-alias-border-l2)', borderRadius: '10px', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '0' };
+        const stateLabel = (s) => ({ started: '运行中', stopped: '已停', failed: '出错', error: '出错' }[s] || s || '—');
+        const stateColor = (s) => (s === 'started' ? 'var(--dsw-alias-state-success-primary, #2f9e44)' : s === 'stopped' ? 'var(--dsw-alias-label-tertiary)' : 'var(--dsw-alias-label-error, #d03050)');
+        const am = status.autoMemory;
+        const warnLine = [status.recovered ? '已从备份恢复 ' + status.recovered : '', status.quarantined ? '检测到坏档（已隔离）' : ''].filter(Boolean).join(' · ');
         return h(
           'div',
-          { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
-          h('div', { style: theme.line }, facts.map((f, i) => h('span', { key: i, style: theme.dim }, f))),
+          { style: { display: 'flex', flexDirection: 'column', gap: '12px' } },
+          h(
+            'div',
+            { style: { ...theme.box, gap: '4px' } },
+            h(
+              'div',
+              { style: theme.line },
+              h('span', { style: theme.title }, '鲸鱼工具箱 v' + status.version),
+              h('span', { style: theme.dim }, 'owner ' + status.config.ownerId),
+            ),
+            h('div', { style: { ...theme.dim, wordBreak: 'break-all' } }, '数据目录 ' + status.paths.dataDir),
+            warnLine ? h('div', { style: theme.bad }, warnLine) : null,
+          ),
+          h(
+            'div',
+            { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '8px' } },
+            tiles.map((t, i) => h(
+              'div',
+              { key: i, style: tileStyle },
+              h('div', { style: { fontSize: '18px', fontWeight: 600, lineHeight: 1.2, color: 'var(--dsw-alias-label-primary)' } }, val(t.value)),
+              h('div', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } }, t.label),
+              t.sub ? h('div', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } }, t.sub) : null,
+            )),
+          ),
           h(
             'div',
             { style: theme.line },
@@ -367,18 +441,32 @@ window.__ModuleLoader__.load({
               style: theme.button,
               disabled: busy,
               onClick: () => run(async () => {
-                const res = await request('/api/self-update/run', { body: {} });
+                // git / command 会真的改插件目录：先不带 confirm 拿提示，再点一次才真正执行
+                const confirmed = !!(updateInfo && updateInfo.needsConfirm);
+                const res = await request('/api/self-update/run', { body: confirmed ? { confirm: true } : {} });
                 setUpdateInfo(res);
-                setNote(res.message || '未执行');
+                setNote(res.needsConfirm ? '会改插件目录，再点一次确认执行' : (res.message || '未执行'));
               }),
-            }, '执行更新（按配置）'),
+            }, updateInfo && updateInfo.needsConfirm ? '确认执行更新' : '执行更新（按配置）'),
           ),
-          updateInfo ? h('div', { style: theme.dim }, JSON.stringify(updateInfo)) : null,
-          status.autoMemory ? h('div', { style: theme.dim }, '自动记忆：' + JSON.stringify(status.autoMemory)) : null,
+          h('div', { style: theme.dim }, '自更新默认 none（不动插件目录）；git / command 会真的改动插件目录，点一次只给提示，再点一次才执行。'),
+          updateInfo ? h('div', { style: { ...theme.dim, wordBreak: 'break-all' } }, '更新：' + JSON.stringify(updateInfo)) : null,
+          am ? h('div', { style: theme.dim }, '上次自动记忆：' + (am.at ? new Date(am.at).toLocaleString() : '—') + ' · 新增 ' + (am.added ?? 0) + (am.skipped ? ' · 跳过：' + am.skipped : '')) : null,
           h(
             'div',
-            { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
-            (status.modules || []).map((m) => h('div', { key: m.id, style: theme.dim }, m.id + ' · v' + m.version + ' · ' + m.state + ' · ' + m.description)),
+            { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '8px' } },
+            (status.modules || []).map((m) => h(
+              'div',
+              { key: m.id, style: { ...tileStyle, gap: '4px' } },
+              h(
+                'div',
+                { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+                h('span', { style: { fontSize: '12px', fontWeight: 600, color: 'var(--dsw-alias-label-primary)' } }, m.id),
+                h('span', { style: { width: '7px', height: '7px', borderRadius: '50%', display: 'inline-block', background: stateColor(m.state) } }),
+                h('span', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } }, stateLabel(m.state) + (m.version ? ' · v' + m.version : '')),
+              ),
+              h('div', { style: { fontSize: '11px', lineHeight: 1.5, color: 'var(--dsw-alias-label-tertiary)' } }, m.description || ''),
+            )),
           ),
         );
       }
@@ -763,6 +851,40 @@ window.__ModuleLoader__.load({
         );
       }
 
+      function featuresPane() {
+        if (!features) return h('div', { style: theme.dim }, '加载中…');
+        return h(
+          'div',
+          { style: theme.box },
+          h('div', { style: theme.title }, '功能开关（关掉后对应工具和注入都会停；改完立即生效，重启后保持）'),
+          features.map((f) =>
+            h(
+              'div',
+              { key: f.id, style: { ...theme.line, alignItems: 'flex-start' } },
+              h(
+                'span',
+                { style: { flex: 1, minWidth: '200px', fontSize: '12px' } },
+                h('b', null, f.name),
+                ' ',
+                h('span', { style: theme.dim }, f.desc),
+                ...(f.hints || []).map((hint, i) => h('div', { key: i, style: theme.dim }, hint)),
+              ),
+              h(Switch, {
+                on: !!f.enabled,
+                disabled: busy || !!f.required,
+                title: f.required ? '这个功能必需，不能关' : (f.enabled ? '关掉' : '打开'),
+                onChange: () => run(async () => {
+                  await request('/api/modules/toggle', { body: { id: f.id, enabled: !f.enabled } });
+                  const data = await request('/api/features');
+                  setFeatures(Array.isArray(data.features) ? data.features : []);
+                  await loadStatus();
+                }),
+              }),
+            ),
+          ),
+        );
+      }
+
       function modulesPane() {
         const mods = (status && status.modules) || [];
         return h(
@@ -777,14 +899,15 @@ window.__ModuleLoader__.load({
               h('span', { style: theme.dim }, 'v' + m.version + ' · ' + m.state + (m.dependsOn && m.dependsOn.length ? ' · 依赖 ' + m.dependsOn.join(',') : '')),
               m.required
                 ? h('span', { style: theme.dim }, '必需')
-                : h('button', {
-                    style: theme.button,
+                : h(Switch, {
+                    on: m.state === 'started',
                     disabled: busy,
-                    onClick: () => run(async () => {
+                    title: m.state === 'started' ? '停用' : '启用',
+                    onChange: () => run(async () => {
                       await request('/api/modules/toggle', { body: { id: m.id, enabled: !(m.enabled && m.state === 'started') } });
                       await loadStatus();
                     }),
-                  }, m.state === 'started' ? '停用' : '启用'),
+                  }),
             ),
           ),
         );
@@ -792,56 +915,86 @@ window.__ModuleLoader__.load({
 
       function settingsPane() {
         if (!status || !settingsSchema) return h('div', { style: theme.dim }, '加载中…');
+        const embFields = settingsSchema.filter((f) => f.key.startsWith('embeddings.'));
+        const otherFields = settingsSchema.filter((f) => !f.key.startsWith('embeddings.'));
+        const fieldNode = (field) => {
+          const value = readPath(status.config, field.key);
+          const node =
+            field.type === 'bool'
+              ? h('select', { style: theme.entry, 'data-gz-key': field.key, 'data-gz-type': field.type, 'data-gz-was': value ? 'true' : 'false', defaultValue: value ? 'true' : 'false' },
+                  h('option', { value: 'true' }, '开'), h('option', { value: 'false' }, '关'))
+              : Array.isArray(field.choices) && field.choices.length
+                ? h('select', { style: theme.entry, 'data-gz-key': field.key, 'data-gz-type': field.type, 'data-gz-was': String(value == null ? '' : value), defaultValue: String(value == null ? '' : value) },
+                    field.choices.map((c) => h('option', { key: c.value, value: c.value }, c.label)))
+                : h('input', {
+                    style: theme.entry,
+                    type: field.type === 'num' ? 'number' : 'text',
+                    step: field.type === 'num' ? 'any' : undefined,
+                    'data-gz-key': field.key,
+                    'data-gz-type': field.type,
+                    'data-gz-was': String(value == null ? '' : value),
+                    defaultValue: String(value == null ? '' : value),
+                  });
+          return h(
+            'div',
+            { key: field.key, style: { flex: '1', minWidth: '160px', display: 'flex', flexDirection: 'column', gap: '2px' } },
+            labeled(field.label, node),
+            field.hint ? h('div', { style: theme.dim }, field.hint) : null,
+          );
+        };
+        const savePatch = async () => {
+          // 只采当前面板自己的字段（两个面板同时挂时不会串）
+          const nodes = document.querySelectorAll(`[data-gz-form="${formId}"] [data-gz-key]`);
+          const patch = {};
+          for (const node of nodes) {
+            const key = node.getAttribute('data-gz-key');
+            const type = node.getAttribute('data-gz-type');
+            if (type === 'bool') {
+              if (node.value !== node.getAttribute('data-gz-was')) patch[key] = node.value === 'true';
+            } else if (type === 'str') {
+              if (node.value !== node.getAttribute('data-gz-was')) patch[key] = node.value;
+            } else {
+              const num = Number(node.value);
+              if (!Number.isFinite(num)) throw new Error(key + ' 不是数字');
+              if (String(num) !== node.getAttribute('data-gz-was')) patch[key] = num;
+            }
+          }
+          const res = await request('/api/settings', { body: { patch } });
+          setNote('已保存 ' + res.applied.length + ' 项');
+          await loadStatus();
+        };
+        const enabledNow = status.embeddings && status.embeddings.enabled;
         return h(
           'div',
-          { style: theme.box },
-          h('div', { style: theme.title }, '运行参数（写 dataDir/config.json；多数即时生效，端口/dataDir 需重启）'),
+          { style: { display: 'flex', flexDirection: 'column', gap: '10px' }, 'data-gz-form': formId },
           h(
             'div',
-            { style: theme.line, 'data-gz-form': formId },
-            settingsSchema.map((field) => {
-              const value = readPath(status.config, field.key);
-              const node =
-                field.type === 'bool'
-                  ? h('select', { style: theme.entry, 'data-gz-key': field.key, 'data-gz-type': field.type, 'data-gz-was': value ? 'true' : 'false', defaultValue: value ? 'true' : 'false' },
-                      h('option', { value: 'true' }, '开'), h('option', { value: 'false' }, '关'))
-                  : h('input', {
-                      style: theme.entry,
-                      type: field.type === 'num' ? 'number' : 'text',
-                      step: field.type === 'num' ? 'any' : undefined,
-                      'data-gz-key': field.key,
-                      'data-gz-type': field.type,
-                      'data-gz-was': String(value == null ? '' : value),
-                      defaultValue: String(value == null ? '' : value),
-                    });
-              return labeled(field.label, node);
-            }),
+            { style: theme.box },
+            h('div', { style: theme.title }, '向量来源（embedding）· 记忆真实化 / 记忆检索的向量'),
+            h('div', { style: theme.dim }, '真 embedding = 能理解同义改写的向量模型（Ollama / OpenAI 兼容服务）。不配 = local-hash，只是词面哈希；配了真 embedding 后同义改写才搭得上。装法与模型对比见 docs/EMBEDDINGS.md。'),
+            h('div', { style: theme.grid }, embFields.map(fieldNode)),
+            h(
+              'div',
+              { style: theme.line },
+              h('button', { style: theme.button, disabled: busy, onClick: () => run(savePatch) }, '保存向量设置'),
+              h('button', {
+                style: theme.button,
+                disabled: busy || !enabledNow,
+                onClick: () => run(async () => {
+                  const r = await request('/api/embeddings/test', { body: {} });
+                  setNote(`向量检测通过：${r.provider}${r.model ? ' / ' + r.model : ''} · ${r.dim} 维 · ${r.ms} ms`);
+                }),
+              }, '检测（按已保存配置）'),
+              h('span', { style: theme.dim }, enabledNow ? `当前已启用：${status.embeddings.provider}${status.embeddings.model ? ' / ' + status.embeddings.model : ''}` : '当前未启用（总开关关着）'),
+            ),
           ),
-          h('button', {
-            style: theme.button,
-            disabled: busy,
-            onClick: () => run(async () => {
-              // 只采当前面板自己的字段（两个面板同时挂时不会串）
-              const nodes = document.querySelectorAll(`[data-gz-form="${formId}"] [data-gz-key]`);
-              const patch = {};
-              for (const node of nodes) {
-                const key = node.getAttribute('data-gz-key');
-                const type = node.getAttribute('data-gz-type');
-                if (type === 'bool') {
-                  if (node.value !== node.getAttribute('data-gz-was')) patch[key] = node.value === 'true';
-                } else if (type === 'str') {
-                  if (node.value !== node.getAttribute('data-gz-was')) patch[key] = node.value;
-                } else {
-                  const num = Number(node.value);
-                  if (!Number.isFinite(num)) throw new Error(key + ' 不是数字');
-                  if (String(num) !== node.getAttribute('data-gz-was')) patch[key] = num;
-                }
-              }
-              const res = await request('/api/settings', { body: { patch } });
-              setNote('已保存 ' + res.applied.length + ' 项');
-              await loadStatus();
-            }),
-          }, '保存参数'),
+          h(
+            'div',
+            { style: theme.box },
+            h('div', { style: theme.title }, '运行参数（写 dataDir/config.json；多数即时生效，端口/dataDir 需重启）'),
+            h('div', { style: theme.grid }, otherFields.map(fieldNode)),
+            h('button', { style: theme.button, disabled: busy, onClick: () => run(savePatch) }, '保存参数'),
+          ),
         );
       }
 
@@ -893,6 +1046,45 @@ window.__ModuleLoader__.load({
         const behavior = data.behavior || {};
         const threshold = data.threshold || 3;
         const narrow = { ...theme.entry, width: 'auto' };
+        const autoCfg = (status && status.config && status.config.mood && status.config.mood.auto) || {};
+        const autoEnabled = autoCfg.enabled !== false;
+        const autoUseLlm = autoCfg.useLlm !== false;
+        const autoMaxDay = autoCfg.maxPerDay == null ? 20 : Number(autoCfg.maxPerDay);
+        const autoBox = h(
+          'div',
+          { style: theme.box },
+          h('div', { style: theme.title }, '自动情绪事件'),
+          h('div', { style: theme.dim }, '每轮聊完后在后台判断「我」有没有产生值得记的情绪事件。用模型判断会多花一点 token；关掉模型判断 = 规则兜底（不调模型）。只写情绪库，不改提示词。'),
+          h(
+            'div',
+            { style: { ...theme.line, flexWrap: 'wrap' }, 'data-gz-auto': '1' },
+            h('span', { style: theme.dim }, '自动记录情绪'),
+            h('select', { style: narrow, key: 'autoe' + autoEnabled, 'data-gz-auto-key': 'mood.auto.enabled', 'data-gz-auto-type': 'bool', defaultValue: autoEnabled ? 'true' : 'false' },
+              h('option', { value: 'true' }, '开'), h('option', { value: 'false' }, '关')),
+            h('span', { style: theme.dim }, '模型判断（每轮结束）'),
+            h('select', { style: narrow, key: 'autol' + autoUseLlm, 'data-gz-auto-key': 'mood.auto.useLlm', 'data-gz-auto-type': 'bool', defaultValue: autoUseLlm ? 'true' : 'false' },
+              h('option', { value: 'true' }, '开（多花一点 token）'), h('option', { value: 'false' }, '关（规则兜底）')),
+            h('span', { style: theme.dim }, '每天最多'),
+            h('input', { style: { ...theme.entry, width: '64px' }, type: 'number', min: 0, max: 200, step: 1, key: 'autom' + autoMaxDay, 'data-gz-auto-key': 'mood.auto.maxPerDay', 'data-gz-auto-type': 'num', defaultValue: String(autoMaxDay) }),
+            h('span', { style: theme.dim }, '条'),
+            h('button', { style: theme.button, disabled: busy, onClick: () => run(async () => {
+              const patch = {};
+              document.querySelectorAll('[data-gz-auto] [data-gz-auto-key]').forEach((node) => {
+                const k = node.getAttribute('data-gz-auto-key');
+                const t = node.getAttribute('data-gz-auto-type');
+                if (t === 'bool') patch[k] = node.value === 'true';
+                else {
+                  const n = Number(node.value);
+                  if (!Number.isFinite(n)) throw new Error(k + ' 不是数字');
+                  patch[k] = n;
+                }
+              });
+              await request('/api/settings', { body: { patch } });
+              await loadStatus();
+              await loadMood();
+              setNote('自动情绪设置已保存');
+            }) }, '保存自动情绪设置')),
+        );
         const changeValue = (emotion, value) => run(async () => {
           await request('/api/mood/set', { body: { ownerId: owner, emotion, value: Number(value) } });
           await loadMood();
@@ -965,6 +1157,7 @@ window.__ModuleLoader__.load({
             ),
             h('div', { style: theme.dim }, '数值只在后台当尺子：不进系统提示、人格核心、core.md；低于阈值（' + threshold + '）一律当 0。'),
           ),
+          autoBox,
           h('div', { style: theme.box }, h('div', { style: theme.title }, '发送层行为参数'),
             h('div', { style: theme.dim },
               '字数上限 ' + (behavior.reply ? behavior.reply.maxChars : '—') +
@@ -1022,14 +1215,282 @@ window.__ModuleLoader__.load({
         );
       }
 
+      function writingPane() {
+        if (!writing) return h('div', { style: theme.dim }, '加载中…');
+        if (!writing.length) {
+          return h('div', { style: theme.box },
+            h('div', { style: theme.title }, '写作项目'),
+            h('div', { style: theme.dim }, '还没有项目。在主会话里用 whale_write_critique 开始第一轮写作体检；数据落在 <dataDir>/writing/<项目名>/。'));
+        }
+        return h('div', { style: theme.box },
+          h('div', { style: theme.title }, '写作项目（' + writing.length + '）'),
+          writing.map((p) => h('div', { key: p.name, style: theme.line },
+            h('div', { style: { fontWeight: 600 } }, p.name),
+            h('div', { style: theme.dim },
+              (p.critique
+                ? '体检 ' + p.critique.rounds + ' 轮 · 最近第 ' + p.critique.latestRound + ' 轮 ' + p.critique.latestTotal + ' 个问题'
+                : '还没体检（用 whale_write_critique）') +
+              ' · ' +
+              (p.style
+                ? '文风档案（可选）：句长均值 ' + (p.style.sentenceMean ?? '—') + ' 字 · 对白 ' + Math.round((p.style.dialogueRatio || 0) * 100) + '% · ' + (p.style.person || '—')
+                : '文风档案未学（可选）') +
+              ' · ' +
+              ([p.files.critiques ? 'critiques/' : null, p.files.ledger ? 'critiques/ledger.json' : null, p.files.progress ? 'critiques/progress.md' : null, p.files.styleJson ? 'style.json' : null, p.files.outline ? 'outline.md' : null, p.files.bible ? 'bible.md' : null, p.files.checkLog ? 'check.log' : null].filter(Boolean).join(' / ') || '—')))));
+      }
+
+      // 桌宠页签的状态（只在 tab === 'pet' 时读）
+      const [petOn, setPetOn] = useState(() => petLocalGet(PET_KEYS.show, '0') === '1');
+      const [petPack, setPetPack] = useState(() => petLocalGet(PET_KEYS.pack, 'example'));
+      const [petSize, setPetSize] = useState(() => petLocalGet(PET_KEYS.size, 'medium'));
+      const [petPackList, setPetPackList] = useState(PET_FALLBACK_LIST);
+      const [petStatus, setPetStatus] = useState(null);
+      const [petSession, setPetSession] = useState(petSessionId);
+      const [petFollow, setPetFollow] = useState(() => petReadFollow());
+      const [petSessionList, setPetSessionList] = useState([]);
+      const [petDesktop, setPetDesktop] = useState(null);
+      const [petDesktopBusy, setPetDesktopBusy] = useState(false);
+      const [petDiag, setPetDiag] = useState(null);
+      const [petPackBusy, setPetPackBusy] = useState('');
+      const [petPackNote, setPetPackNote] = useState('');
+      const [petPackErr, setPetPackErr] = useState('');
+
+      function loadPetPackIndex() {
+        return fetch(PET_BASE + '/packs/index.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((idx) => {
+          if (idx && Array.isArray(idx.packs)) {
+            const list = idx.packs.filter((p) => p && typeof p.id === 'string').map((p) => ({ id: p.id, name: p.name || p.id }));
+            if (list.length) setPetPackList(list);
+          }
+        }).catch(() => {});
+      }
+      function loadPetPackDiag() {
+        return request('/api/pet/packs').then((d) => { setPetDiag(d || null); }).catch((e) => {
+          setPetDiag(null);
+          setPetPackErr('读形象包诊断失败：' + String((e && e.message) || e));
+        });
+      }
+      async function refreshPetPacks() {
+        if (petPackBusy) return;
+        setPetPackBusy('refresh');
+        setPetPackErr('');
+        setPetPackNote('');
+        try {
+          const d = await request('/api/pet/packs/refresh', { body: {} });
+          setPetDiag(d || null);
+          await loadPetPackIndex();
+          setPetPackNote('已重新扫描形象包');
+        } catch (e) {
+          setPetPackErr('刷新形象包失败：' + String((e && e.message) || e));
+        } finally {
+          setPetPackBusy('');
+        }
+      }
+      async function copyPetTemplate() {
+        if (petPackBusy) return;
+        setPetPackBusy('template');
+        setPetPackErr('');
+        setPetPackNote('');
+        try {
+          const r = await request('/api/pet/packs/template', { body: {} });
+          const id = (r && r.id) || '';
+          const dir = (r && r.dir) || '';
+          setPetPackNote('已复制示例包：' + id + '，目录：' + dir + '。去改 pet.json 和里面的图片，改完点「刷新形象包」，再到「形态 / 皮肤」里选它。');
+          await loadPetPackDiag();
+          await loadPetPackIndex();
+        } catch (e) {
+          setPetPackErr('复制示例包失败：' + String((e && e.message) || e));
+        } finally {
+          setPetPackBusy('');
+        }
+      }
+      async function openPetPackDir() {
+        if (petPackBusy) return;
+        setPetPackBusy('open');
+        setPetPackErr('');
+        setPetPackNote('');
+        try {
+          const r = await request('/api/pet/packs/open-dir', { body: {} });
+          setPetPackNote('已打开目录：' + ((r && r.dir) || ''));
+        } catch (e) {
+          setPetPackErr('打开形象包目录失败：' + String((e && e.message) || e));
+        } finally {
+          setPetPackBusy('');
+        }
+      }
+      useEffect(() => {
+        if (tab !== 'pet') return undefined;
+        const sync = () => {
+          setPetOn(petLocalGet(PET_KEYS.show, '0') === '1');
+          setPetPack(petLocalGet(PET_KEYS.pack, 'example'));
+          setPetSize(petLocalGet(PET_KEYS.size, 'medium'));
+          setPetFollow(petReadFollow());
+        };
+        sync();
+        request('/api/sessions?limit=50').then((d) => {
+          const list = d && Array.isArray(d.sessions) ? d.sessions.filter((s) => s && typeof s.id === 'string') : [];
+          setPetSessionList(list);
+        }).catch(() => {});
+        setPetSession(petSessionId);
+        const onSid = (v) => setPetSession(v);
+        petSessionListeners.add(onSid);
+        window.addEventListener('whale-toolkit-pet-change', sync);
+        loadPetPackIndex();
+        loadPetPackDiag();
+        request('/pet/status').then((s) => setPetStatus(s || null)).catch(() => setPetStatus(null));
+        request('/api/pet/desktop').then((s) => setPetDesktop(s || null)).catch(() => setPetDesktop(null));
+        return () => {
+          petSessionListeners.delete(onSid);
+          window.removeEventListener('whale-toolkit-pet-change', sync);
+        };
+      }, [tab]);
+
+      async function openPetDesktopWindow() {
+        if (petDesktopBusy) return;
+        setPetDesktopBusy(true);
+        try {
+          const server = (typeof location !== 'undefined' && location.origin) || '';
+          const r = await request('/api/pet/desktop/open', { body: { sessionId: petFollowTarget(petFollow, petSession), server } });
+          setPetDesktop(r || null);
+          setError('');
+        } catch (e) {
+          setError('桌面桌宠启动失败：' + String((e && e.message) || e));
+        } finally {
+          setPetDesktopBusy(false);
+        }
+      }
+      async function closePetDesktopWindow() {
+        if (petDesktopBusy) return;
+        setPetDesktopBusy(true);
+        try {
+          const r = await request('/api/pet/desktop/close', { body: {} });
+          setPetDesktop(r ? { ...r, running: false } : null);
+          setError('');
+        } catch (e) {
+          setError('关闭桌面桌宠失败：' + String((e && e.message) || e));
+        } finally {
+          setPetDesktopBusy(false);
+        }
+      }
+
+      function petPane() {
+        const chip = (on) => (on ? theme.chipOn : theme.chip);
+        const list = petPackList.length ? petPackList : PET_FALLBACK_LIST;
+        const statusText = !petStatus
+          ? '数据流状态未知'
+          : petStatus.enabled
+            ? ('数据流：开 · 当前连着 ' + petStatus.clients + ' 个页面')
+            : '数据流：桌宠模块没启动（去「功能」里把「桌宠」打开，或重启 DSH）';
+        const diag = petDiag;
+        const diagCounts = (diag && diag.counts) || {};
+        const diagUserDir = (diag && diag.dirs && diag.dirs.user) || '';
+        const validPacks = (diag && Array.isArray(diag.packs)) ? diag.packs : [];
+        const packErrors = (diag && Array.isArray(diag.errors)) ? diag.errors : [];
+        const packWarns = (diag && Array.isArray(diag.warnings)) ? diag.warnings : [];
+        const diagNode = !diag
+          ? h('div', { style: theme.dim }, '还没拿到形象包诊断（点「刷新形象包」）')
+          : h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
+              h('div', { style: theme.dim }, '内置 ' + (diagCounts.builtin || 0) + ' 个 / 用户 ' + (diagCounts.user || 0) + ' 个 / 无效 ' + (diagCounts.invalid || 0) + ' 个'),
+              validPacks.length === 0 && packErrors.length === 0 ? h('div', { style: theme.dim }, '还没有发现形象包') : null,
+              validPacks.map((p) => h('div', { key: 'ok-' + p.source + '-' + p.id, style: { display: 'flex', flexDirection: 'column', gap: '2px' } },
+                h('div', {},
+                  h('span', { style: theme.title }, (p.name || p.id) + '（' + p.id + '）'),
+                  h('span', { style: theme.dim }, '  [' + (p.source === 'builtin' ? '内置' : '用户') + ' · 能用' + (p.overrides ? ' · 覆盖了同名内置包' : '') + ']')),
+                packWarns.filter((w) => w.source === p.source && w.id === p.id).flatMap((w) => w.warnings || []).map((t, i) => h('div', { key: 'w-' + i, style: theme.dim }, '· ' + t)))),
+              packErrors.map((e) => h('div', { key: 'bad-' + e.source + '-' + e.id, style: { display: 'flex', flexDirection: 'column', gap: '2px' } },
+                h('div', {},
+                  h('span', { style: theme.title }, e.id),
+                  h('span', { style: theme.bad }, '  [' + (e.source === 'builtin' ? '内置' : '用户') + ' · 不行]')),
+                (e.errors || []).map((t, i) => h('div', { key: 'e-' + i, style: theme.bad }, '· ' + t)))),
+            );
+        return h(
+          'div',
+          { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
+          h(
+            'div',
+            { style: theme.box },
+            h('div', { style: theme.line },
+              h('span', { style: theme.title }, '桌宠（DSH 页面里的悬浮层）'),
+              h('span', { style: theme.dim }, statusText)),
+            h('div', { style: theme.line },
+              h('button', {
+                style: chip(petOn),
+                onClick: () => { const next = !petOn; petLocalSet(PET_KEYS.show, next ? '1' : '0'); setPetOn(next); },
+              }, petOn ? '隐藏桌宠' : '显示桌宠'),
+              h('span', { style: theme.dim }, petOn ? '现在开着（点一下收起来）' : '默认关，点一下才出来；关了之后刷新也不会自己冒出来')),
+            h('div', { style: theme.dim }, '跟随当前会话：' + (petSession ? petSession.slice(0, 8) + '…（+它的子代理）' : '未定位到当前会话（回到对话页自动连上）')),
+            h('div', { style: theme.dim }, '只推当前对话页所在会话的思考 / 说话 / 工具调用，别的会话不显示。桌宠外面不挡点击；可以拖动（甩一下会带惯性摆动），单击逗一下、双击跳一下，悬停会抬头，右键弹出菜单。'),
+          ),
+          h(
+            'div',
+            { style: theme.box },
+            h('div', { style: theme.title }, '桌宠显示哪个会话'),
+            h('div', { style: theme.line },
+              h('select', {
+                style: { ...theme.entry, maxWidth: '420px' },
+                value: petFollow,
+                onChange: (e) => { const v = e && e.target ? e.target.value : ''; petWriteFollow(v); setPetFollow(v); },
+              },
+                h('option', { value: '' }, '跟随当前会话（' + (petSession ? petSession.slice(0, 8) + '…' : '未定位') + '）'),
+                petSessionList.map((s) => h('option', { key: s.id, value: s.id }, petSessionLabel(s))))),
+            h('div', { style: theme.dim }, petFollow ? ('只显示选中会话 ' + petFollow.slice(0, 8) + '…（+它的子代理）的思考/输出；当前页其它会话不显示。') : '默认跟随当前对话页所在会话；选中某个会话后，只显示那个会话（+它的子代理）的思考/输出。'),
+            h('div', { style: theme.dim }, '切换会话会先清空气泡和说话状态再重连；最近会话列表来自 /api/sessions?limit=50。'),
+          ),
+          h(
+            'div',
+            { style: theme.box },
+            h('div', { style: theme.line },
+              h('span', { style: theme.title }, '桌面桌宠（独立窗口，显示在 DSH 外面）'),
+              h('span', { style: theme.dim }, petDesktop && petDesktop.running ? ('窗口开着 · PID ' + petDesktop.pid) : '窗口没开')),
+            h('div', { style: theme.line },
+              h('button', { style: theme.button, disabled: petDesktopBusy, onClick: openPetDesktopWindow }, '显示桌面桌宠（窗口）'),
+              h('button', { style: theme.button, disabled: petDesktopBusy, onClick: closePetDesktopWindow }, '关闭桌面桌宠')),
+            h('div', { style: theme.dim }, '连的是当前这个 DSH（' + ((typeof location !== 'undefined' && location.origin) || '') + '），跟随当前会话' + (petSession ? ' ' + petSession.slice(0, 8) + '…' : '（先回对话页定位会话）') + '。窗口透明置顶、可拖动；右键有大小/置顶/退出，再点一次会关掉旧窗口重开。'),
+          ),
+          h(
+            'div',
+            { style: theme.box },
+            h('div', { style: theme.title }, '形态 / 皮肤'),
+            h('div', { style: theme.line }, list.map((p) => h('button', {
+              key: p.id,
+              style: chip(petPack === p.id),
+              onClick: () => { petLocalSet(PET_KEYS.pack, p.id); setPetPack(p.id); },
+            }, (petPack === p.id ? '● ' : '') + (p.name || p.id)))),
+            h('div', { style: theme.dim }, '桌宠形态：表情随思考/说话/工具联动（每个形象包的表情不同）；思考泡、说话泡照常。'),
+            h('div', { style: theme.line },
+              h('span', { style: theme.dim }, '大小'),
+              Object.keys(PET_SIZES).map((k) => h('button', {
+                key: k,
+                style: chip(petSize === k),
+                onClick: () => { petLocalSet(PET_KEYS.size, k); setPetSize(k); },
+              }, k === 'small' ? '小' : k === 'large' ? '大' : '中'))),
+          ),
+          h(
+            'div',
+            { style: theme.box },
+            h('div', { style: theme.title }, '形象包（自己的形象）'),
+            h('div', { style: theme.dim }, '把 pet.json + 透明底图片放到这个目录（一个包一个子目录）。放好之后点「刷新形象包」，再到上面「形态 / 皮肤」里选。'),
+            h('div', { style: { ...theme.dim, wordBreak: 'break-all' } }, diagUserDir || '（还没拿到用户形象包目录，点「刷新形象包」或看下面的错误）'),
+            diagNode,
+            h('div', { style: theme.line },
+              h('button', { style: theme.button, disabled: !!petPackBusy, onClick: refreshPetPacks }, petPackBusy === 'refresh' ? '刷新中…' : '刷新形象包'),
+              h('button', { style: theme.button, disabled: !!petPackBusy, onClick: copyPetTemplate }, petPackBusy === 'template' ? '复制中…' : '复制示例包'),
+              h('button', { style: theme.button, disabled: !!petPackBusy, onClick: openPetPackDir }, petPackBusy === 'open' ? '打开中…' : '打开形象包目录')),
+            petPackNote ? h('div', { style: theme.dim }, petPackNote) : null,
+            petPackErr ? h('div', { style: theme.bad }, petPackErr) : null,
+          ),
+        );
+      }
+
       let body;
       if (tab === 'status') body = statusPane();
+      else if (tab === 'features') body = featuresPane();
       else if (tab === 'persona') body = personaPane();
       else if (tab === 'memory') body = memoryPane();
       else if (tab === 'mood') body = moodPane();
       else if (tab === 'core') body = corePane();
       else if (tab === 'modules') body = modulesPane();
       else if (tab === 'settings') body = settingsPane();
+      else if (tab === 'writing') body = writingPane();
+      else if (tab === 'pet') body = petPane();
       else body = debugPane();
 
       return h(
@@ -2558,12 +3019,1956 @@ window.__ModuleLoader__.load({
 
     /** 会话标题栏动作：人格核心切换器 + 并行会话入口（同一个 slot 注册里，不新增注册项）。 */
     function HeaderActions(props) {
+      const petSid = (props && props.sessionId) || '';
+      // 把「当前 DSH 页面所在会话」告诉桌宠悬浮层（它挂在 shell.overlay，root 作用域拿不到 sessionId）。
+      // 这里故意不用 hook（不增加 HeaderActions 的 hook 数，测试里的假 React 按序号计数器才不串）：
+      // 下一拍再通知，避免在 render 里直接 setState。
+      if (petSid && petSid !== petSessionId) {
+        Promise.resolve().then(() => setPetSessionId(petSid));
+      }
       return h(
         React.Fragment,
         null,
         h(PersonaSwitcher, props || {}),
-        h(ParallelSessions, { sessionId: props && props.sessionId, gzParallel: props && props.gzParallel }),
+        featureFlags.parallel === false ? null : h(ParallelSessions, { sessionId: props && props.sessionId, gzParallel: props && props.gzParallel }),
       );
+    }
+
+    /* ================= 桌宠（插件内嵌：DSH 页面里的悬浮层） ================= */
+    const PET_BASE = BASE + '/pet/static';
+    const PET_STREAM = BASE + '/pet/stream';
+    const PET_KEYS = {
+      show: 'dsh-whale-toolkit.pet.show',
+      pack: 'dsh-whale-toolkit.pet.pack',
+      size: 'dsh-whale-toolkit.pet.size',
+      pos: 'dsh-whale-toolkit.pet.pos',
+      hidden: 'dsh-whale-toolkit.pet.hidden',
+      follow: 'dsh-whale-toolkit.pet.follow',
+    };
+    const PET_SIZES = { small: 300, medium: 400, large: 520 };
+    // 被戳时冒的短反应（4–6 句轮换；不暴露私事）
+    const PET_REACT_LINES = [
+      '别戳啦，痒的。',
+      '嗯？我在呢。',
+      '又戳我……说正事嘛。',
+      '轻点，戳扁了怎么办。',
+      '在的在的，有事直说。',
+    ];
+    // 同一句反应的最短间隔，避免沉默时一直冒字
+    const PET_REACT_COOLDOWN_MS = 3000;
+
+    /* ================= 桌宠 · 点击互动（反应池 / 连击状态机 / 情绪阈值，纯函数，__pet 导出可单测） ================= */
+    /** 桌宠互动接口前缀：页内浮层（DSH 页面）走 /dsh-whale-toolkit；独立设置页(4390) 若要支持，改这一处。 */
+    const PET_API_BASE = BASE;
+    const PET_MOOD_TTL_MS = 25000;
+    const PET_MOOD_RETRY_MS = 8000;
+    /** 连击状态机口径（毫秒 / 连击数）。 */
+    const PET_REACT_RULES = {
+      windowMs: 2500,   // 2.5 秒内再戳算连击，超过清零
+      calmMs: 5000,     // 5 秒没被戳：「刚被戳过」的余温也散掉（冷却一起清）
+      cooldownMs: 500,  // 一次反应后 500ms 内只弹动作、不出声
+      faintMs: 10000,   // 装死后 10 秒不理人；点一下叫醒
+      shyFrom: 3,       // 3–4 下：害羞
+      angryFrom: 5,     // 5–6 下：炸毛
+      deadFrom: 7,      // ≥7 下：装死
+    };
+    /** 情绪阈值（GET /api/mood → state.values 0–10 + state.energy 精神/一般/困）。 */
+    const PET_MOOD_ANGRY_HIGH = 6; // 炸毛 ≥6 → 炸毛门槛 5→4
+    const PET_MOOD_SHY_HIGH = 6;   // 害羞/黏人 ≥6 → 害羞门槛 3→2
+    const PET_MOOD_HAPPY_HIGH = 6; // 开心 ≥6 → 普通反应表情偏 happy（否则 surprised）
+    const PET_MOOD_TIRED_DEAD_FROM = 5; // 精力=困 → 装死门槛 7→5 + 普通反应走 tired 台词池
+    /** 表情默认映射（pack.reactions.expr 没写时用；表情名不在 pack.expressions 里再回落 default）。 */
+    const PET_REACT_DEFAULT_EXPR = {
+      poke: 'surprised', shy: 'shy', angry: 'angry', dead: 'sleepy',
+      double: 'surprised', drag: 'surprised', wake: 'surprised',
+    };
+    /** 内置默认台词池：pack.reactions.lines 没写这类就用这里的（4–8 句轮换，50 字内）。 */
+    const PET_REACT_DEFAULT_LINES = {
+      poke: PET_REACT_LINES,
+      pokeHead: [
+        '别拍头啦，发型要乱了。',
+        '头顶不能乱摸！',
+        '敲头会变笨的，你赔我。',
+        '头发被你戳出个坑了。',
+        '咦，摸头杀？……我才不吃这套。',
+      ],
+      pokeFace: [
+        '别捏脸，捏大了你负责啊。',
+        '脸是给你戳着玩的吗……',
+        '再戳脸我就咬你。',
+        '嗯？脸上有什么东西吗。',
+        '别闹，我在发呆呢。',
+      ],
+      pokeBody: [
+        '喂，肚子不能随便戳。',
+        '痒！别戳腰。',
+        '衣服上没藏东西啦。',
+        '戳一下抖三抖，满意了吧。',
+        '这里又不是按钮。',
+      ],
+      pokeTail: [
+        '尾、尾巴不能碰！',
+        '尾巴会自己动的，别戳啦。',
+        '咦！戳尾巴很敏感的！',
+        '再动我尾巴我甩你了哦。',
+        '尾巴可不是给你当玩具的。',
+      ],
+      tired: [
+        '困……别戳了，让我眯一会儿。',
+        '唔……再戳就睡着了。',
+        '嗯……脑子转不动了，别闹。',
+        '好困，戳我也醒不了的……',
+        '轻点……我在打盹呢。',
+      ],
+      shy: [
+        '别、别戳那么多下啊……',
+        '脸有点烫，你少看两眼。',
+        '才没有高兴呢，就是手快了。',
+        '你、你戳这么起劲干嘛啦。',
+        '再戳下去我要躲起来了。',
+        '唔……被你戳得心里毛毛的。',
+      ],
+      angry: [
+        '够了啊！再戳我真炸毛了。',
+        '你上瘾了是吧？',
+        '再戳我就咬人了！',
+        '手拿开，我说真的。',
+        '一下两下就算了，你还来！',
+        '信不信我把你鼠标线咬断。',
+      ],
+      dead: [
+        '……',
+        '……（一动不动）',
+        '……别吵，我死了。',
+      ],
+      wake: [
+        '……嗯？谁戳我。',
+        '……我又活过来了？',
+        '唔……刚才装死呢，别拆穿。',
+      ],
+      double: [
+        '想跟我说什么？',
+        '有话快说，我听着呢。',
+        '嗯？要跟我讲什么。',
+      ],
+      drag: [
+        '喂喂，轻点拎！',
+        '搬我去哪儿呀？',
+        '要搬家先跟我说一声嘛。',
+        '拎着不晕吗，我自己走。',
+      ],
+      sayWait: [
+        '说啦，等我想想。',
+        '收到，等我把这句送过去。',
+        '行，传过去了，等它回你。',
+        '说好了，等回话吧。',
+      ],
+      sayDone: [
+        '发出去啦。',
+        '已经送到啦。',
+        '搞定，等它回你。',
+      ],
+    };
+    const PET_REACT_EXPR_KEYS = ['poke', 'shy', 'angry', 'dead', 'double', 'drag', 'wake'];
+    const PET_REACT_LINE_KEYS = ['poke', 'pokeHead', 'pokeFace', 'pokeBody', 'pokeTail', 'tired', 'shy', 'angry', 'dead', 'wake', 'double', 'drag', 'sayWait', 'sayDone'];
+    // 与 docs/PET.md 第 12 节的服务端浅校验对齐：每类最多 30 句、每句最多 200 字
+    const PET_REACT_LINE_MAX = 30;
+    const PET_REACT_LINE_LEN = 200;
+
+    /** pet.json 的 reactions → { expr:{}, lines:{} }（宽松解析：不合法/未知键直接忽略，不抛错）。 */
+    function petNormReactions(raw) {
+      const out = { expr: {}, lines: {} };
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+      const ex = raw.expr && typeof raw.expr === 'object' && !Array.isArray(raw.expr) ? raw.expr : {};
+      PET_REACT_EXPR_KEYS.forEach((k) => {
+        const v = ex[k];
+        if (typeof v !== 'string') return;
+        const s = v.trim();
+        if (s && s.length <= 40) out.expr[k] = s;
+      });
+      const ln = raw.lines && typeof raw.lines === 'object' && !Array.isArray(raw.lines) ? raw.lines : {};
+      PET_REACT_LINE_KEYS.forEach((k) => {
+        const arr = ln[k];
+        if (!Array.isArray(arr)) return;
+        const lines = [];
+        for (let i = 0; i < arr.length && lines.length < PET_REACT_LINE_MAX; i++) {
+          const it = arr[i];
+          if (typeof it !== 'string') continue;
+          const s = it.trim();
+          if (!s || s.length > PET_REACT_LINE_LEN) continue;
+          if (lines.indexOf(s) >= 0) continue;
+          lines.push(s);
+        }
+        if (lines.length) out.lines[k] = lines;
+      });
+      return out;
+    }
+    /** 取某类台词池：pack.reactions.lines[key] 有 → 用它；没写/空 → 内置默认池；未知类别 → poke 默认池。 */
+    function petReactionPool(pack, key) {
+      const k = typeof key === 'string' && key ? key : 'poke';
+      const custom = pack && pack.reactions && pack.reactions.lines ? pack.reactions.lines[k] : null;
+      if (Array.isArray(custom) && custom.length) return { key: k, lines: custom, builtin: false };
+      if (PET_REACT_DEFAULT_LINES[k] && PET_REACT_DEFAULT_LINES[k].length) return { key: k, lines: PET_REACT_DEFAULT_LINES[k], builtin: true };
+      return { key: 'poke', lines: PET_REACT_DEFAULT_LINES.poke, builtin: true };
+    }
+    /** 情绪读数归一化：{ values:{开心,炸毛,害羞,黏人}（0–10）, energy:'精神'|'一般'|'困' }；拿不到 → 全 0 / 一般。 */
+    function petMoodView(mood) {
+      const src = mood && typeof mood === 'object' ? mood : {};
+      const inner = src.state && typeof src.state === 'object' ? src.state : src;
+      const vals = inner.values && typeof inner.values === 'object' ? inner.values : {};
+      const n = (k) => { const v = Number(vals[k]); return isFinite(v) ? Math.max(0, Math.min(10, v)) : 0; };
+      const energy = inner.energy === '困' || inner.energy === '精神' ? inner.energy : '一般';
+      return { values: { 开心: n('开心'), 炸毛: n('炸毛'), 害羞: n('害羞'), 黏人: n('黏人') }, energy };
+    }
+    /** 按情绪算出这一轮连击的阈值（递进保证 shy < angry < dead）。 */
+    function petReactThresholds(mood) {
+      const m = petMoodView(mood);
+      const t = {
+        shy: PET_REACT_RULES.shyFrom,
+        angry: PET_REACT_RULES.angryFrom,
+        dead: PET_REACT_RULES.deadFrom,
+        tired: m.energy === '困',
+        warm: m.values.开心 >= PET_MOOD_HAPPY_HIGH,
+        mood: m,
+      };
+      if (m.values.炸毛 >= PET_MOOD_ANGRY_HIGH) t.angry = Math.max(1, PET_REACT_RULES.angryFrom - 1);
+      if (m.values.害羞 >= PET_MOOD_SHY_HIGH || m.values.黏人 >= PET_MOOD_SHY_HIGH) t.shy = Math.max(1, PET_REACT_RULES.shyFrom - 1);
+      if (t.tired) {
+        t.dead = PET_MOOD_TIRED_DEAD_FROM;
+        if (t.angry >= t.dead) t.angry = t.dead - 1;
+      }
+      if (t.angry <= t.shy) t.angry = t.shy + 1;
+      if (t.dead <= t.angry) t.dead = t.angry + 1;
+      return t;
+    }
+    /** 反应类型 → 表情键名：pack.reactions.expr → 情绪默认 → 内置默认 → pack 的 default。 */
+    function petReactionExpr(pack, reaction, mood) {
+      const key = String(reaction || 'poke');
+      const ex = (pack && pack.expressions) || {};
+      const rx = pack && pack.reactions && pack.reactions.expr ? pack.reactions.expr : {};
+      const want = rx[key];
+      if (want && ex[want]) return want;
+      let name = PET_REACT_DEFAULT_EXPR[key] || 'happy';
+      if (key === 'poke' && petMoodView(mood).values.开心 >= PET_MOOD_HAPPY_HIGH) name = 'happy';
+      if (ex[name]) return name;
+      return petEventExpr(pack, key);
+    }
+    /** 命中点（画布坐标）落在角色哪个部位：head 上 1/3、face 中 1/3、body 下 1/3；右侧 25%（且不在最上头）算 tail；框外 other。 */
+    function petRegionOf(pack, x, y) {
+      const body = pack && pack.body;
+      if (!body || !(body.w > 0) || !(body.h > 0)) return 'other';
+      if (!petIsNum(x) || !petIsNum(y)) return 'other';
+      const rx = (x - body.x) / body.w;
+      const ry = (y - body.y) / body.h;
+      if (rx < 0 || rx > 1 || ry < 0 || ry > 1) return 'other';
+      if (rx >= 0.75 && ry >= 0.30) return 'tail';
+      if (ry < 1 / 3) return 'head';
+      if (ry < 2 / 3) return 'face';
+      return 'body';
+    }
+    /** 上报给后端的 region 只有 head/body/tail/other：face 并进 head。 */
+    function petRegionWire(region) {
+      if (region === 'face') return 'head';
+      if (region === 'head' || region === 'body' || region === 'tail') return region;
+      return 'other';
+    }
+    function petRegionPoolKey(region) {
+      if (region === 'head') return 'pokeHead';
+      if (region === 'face') return 'pokeFace';
+      if (region === 'body') return 'pokeBody';
+      if (region === 'tail') return 'pokeTail';
+      return 'poke';
+    }
+    /**
+     * 连击状态机（纯函数）。state:{streak,lastAt,lastReactAt,faintUntil}，now 毫秒，mood 见 petMoodView。
+     * 返回 { action:'react'|'ignore', reaction:'poke'|'shy'|'angry'|'dead'|'wake'|null, count, streak, cooled, faint, next, thresholds, gap }。
+     * - 2.5s 内再戳算连击；5s 没戳连击+冷却全清；冷却 500ms 内只计数不出声（action:'ignore'）
+     * - 装死中再点一下 → reaction:'wake'（叫醒，连击归零）
+     */
+    function petReactStep(state, now, mood) {
+      const st0 = state && typeof state === 'object' ? state : {};
+      const st = {
+        streak: Math.max(0, Math.floor(petNum(st0.streak, 0))),
+        lastAt: petNum(st0.lastAt, -1e9),
+        lastReactAt: petNum(st0.lastReactAt, -1e9),
+        faintUntil: petNum(st0.faintUntil, 0),
+      };
+      const t = petNum(now, Date.now());
+      const th = petReactThresholds(mood);
+      const gap = t - st.lastAt;
+      if (t < st.faintUntil) {
+        const next = { streak: 0, lastAt: t, lastReactAt: t, faintUntil: 0 };
+        return { action: 'react', reaction: 'wake', count: 1, streak: 0, cooled: true, faint: false, awake: true, next, thresholds: th, gap };
+      }
+      if (gap > PET_REACT_RULES.calmMs) { st.streak = 0; st.lastReactAt = -1e9; }
+      else if (gap > PET_REACT_RULES.windowMs) { st.streak = 0; }
+      st.streak += 1;
+      st.lastAt = t;
+      if (t - st.lastReactAt < PET_REACT_RULES.cooldownMs) {
+        return { action: 'ignore', reaction: null, count: st.streak, streak: st.streak, cooled: false, faint: false, next: st, thresholds: th, gap };
+      }
+      st.lastReactAt = t;
+      const reaction = st.streak >= th.dead ? 'dead' : st.streak >= th.angry ? 'angry' : st.streak >= th.shy ? 'shy' : 'poke';
+      const count = st.streak;
+      let faint = false;
+      if (reaction === 'dead') { st.faintUntil = t + PET_REACT_RULES.faintMs; st.streak = 0; faint = true; }
+      return { action: 'react', reaction, count, streak: st.streak, cooled: true, faint, next: st, thresholds: th, gap };
+    }
+    /** POST /api/pet/interact 的 body：{action, streak, region(head/body/tail/other), sessionId}。 */
+    function petInteractBody(action, streak, region, sessionId) {
+      const a = action === 'double' || action === 'drag' ? action : 'poke';
+      return { action: a, streak: Math.max(1, Math.floor(petNum(streak, 1))), region: petRegionWire(region), sessionId: String(sessionId || '') };
+    }
+    /** POST /api/pet/say 的 body：{text, sessionId}。 */
+    function petSayBody(text, sessionId) {
+      return { text: String(text == null ? '' : text).trim(), sessionId: String(sessionId || '') };
+    }
+    /** 插件接口请求头（写操作带 x-guizhou-request: 1；配了 token 再带 x-guizhou-token）。 */
+    function petApiHeaders(hasBody) {
+      const headers = { 'x-guizhou-request': '1' };
+      if (hasBody) headers['content-type'] = 'application/json';
+      const token = currentToken();
+      if (token) headers['x-guizhou-token'] = token;
+      return headers;
+    }
+    /** 调插件接口（同 request 的信封约定：{ok:true,data}）；HTTP 错或 ok!==true 抛中文错误。 */
+    function petApiFetch(path, options) {
+      const opt = options && typeof options === 'object' ? options : {};
+      const hasBody = opt.body !== undefined;
+      const method = opt.method || (hasBody ? 'POST' : 'GET');
+      return fetch(PET_API_BASE + path, {
+        method,
+        headers: petApiHeaders(hasBody),
+        body: hasBody ? JSON.stringify(opt.body) : undefined,
+        cache: 'no-store',
+      }).catch((e) => {
+        throw new Error('请求失败（网络或接口不可用）：' + ((e && e.message) || e));
+      }).then((res) => res.json().catch(() => null).then((payload) => {
+        if (!res.ok || !payload || payload.ok !== true) throw new Error((payload && payload.error) || ('HTTP ' + res.status));
+        return payload.data;
+      }));
+    }
+    const petMoodCache = { at: 0, state: null, pending: null };
+    /** GET /api/mood 的返回 → 客户端只留 { values(全部情绪 0–10), energy }；拿不到返回 null。 */
+    function petMoodFromPayload(p) {
+      if (!p || typeof p !== 'object') return null;
+      const st = p.state && typeof p.state === 'object' ? p.state : p;
+      if (!st || typeof st !== 'object') return null;
+      const vals = st.values && typeof st.values === 'object' ? st.values : null;
+      if (!vals) return null;
+      const values = {};
+      Object.keys(vals).forEach((k) => {
+        const v = Number(vals[k]);
+        if (isFinite(v)) values[k] = Math.max(0, Math.min(10, v));
+      });
+      const energy = st.energy === '困' || st.energy === '精神' ? st.energy : '一般';
+      return { values, energy };
+    }
+    /** 读当前情绪状态（缓存 25s；失败 8s 后才重试；永远 resolve，拿不到给 null，不阻塞戳）。 */
+    function petLoadMood(force) {
+      const now = Date.now();
+      if (!force && petMoodCache.at && now - petMoodCache.at < PET_MOOD_TTL_MS) return Promise.resolve(petMoodCache.state || null);
+      if (petMoodCache.pending) return petMoodCache.pending;
+      petMoodCache.at = now;
+      const p = petApiFetch('/api/mood', { method: 'GET' }).then((data) => {
+        const st = petMoodFromPayload(data);
+        if (st) petMoodCache.state = st;
+        else petMoodCache.at = now - PET_MOOD_TTL_MS + PET_MOOD_RETRY_MS;
+        return petMoodCache.state || null;
+      }).catch(() => {
+        petMoodCache.at = now - PET_MOOD_TTL_MS + PET_MOOD_RETRY_MS;
+        return petMoodCache.state || null;
+      });
+      petMoodCache.pending = p;
+      const clear = () => { if (petMoodCache.pending === p) petMoodCache.pending = null; };
+      p.then(clear, clear);
+      return p;
+    }
+    /** 桌宠跟随的会话选择：空串 = 跟随当前页面的会话。 */
+    function petReadFollow() {
+      const v = petLocalGet(PET_KEYS.follow, '');
+      return typeof v === 'string' ? v.trim() : '';
+    }
+    function petWriteFollow(id) {
+      petLocalSet(PET_KEYS.follow, String(id || '').trim());
+    }
+    function petFollowTarget(followSel, sid) {
+      return String(followSel || '').trim() || String(sid || '').trim() || '';
+    }
+    function petStreamUrl(follow) {
+      return PET_STREAM + '?follow=' + encodeURIComponent(String(follow || ''));
+    }
+    /** 会话显示名：title || channel || id */
+    function petSessionTitle(s) {
+      const x = s && typeof s === 'object' ? s : {};
+      const raw = String(x.title || '').trim() || String(x.channel || '').trim() || String(x.id || '').trim() || '（未命名）';
+      return raw.length > 16 ? raw.slice(0, 15) + '…' : raw;
+    }
+    /** 设置页下拉用：名字 + 最后活动时间 */
+    function petSessionLabel(s) {
+      const x = s && typeof s === 'object' ? s : {};
+      const full = String(x.title || '').trim() || String(x.channel || '').trim() || String(x.id || '').trim() || '（未命名）';
+      const t = Number(x.lastAt);
+      if (!isFinite(t) || t <= 0) return full;
+      try {
+        const d = new Date(t);
+        const p2 = (n) => (n < 10 ? '0' + n : '' + n);
+        return full + ' · ' + (d.getMonth() + 1) + '-' + d.getDate() + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes());
+      } catch (e) {
+        return full;
+      }
+    }
+    const PET_FALLBACK_LIST = [
+      { id: 'example', name: '示例 · 小团子' },
+    ];
+    const PET_FALLBACK_PACK = {
+      schema: 'whale-pet-pack/1',
+      id: 'example',
+      name: '示例 · 小团子',
+      canvas: { w: 1392, h: 1200 },
+      layers: {
+        base: 'assets/base.png',
+        handLeft: { src: 'assets/hand_left.png', x: 0, y: 0, w: 1392, h: 1200, pressedOffset: { x: 0, y: 12 } },
+        handRight: { src: 'assets/hand_right.png', x: 0, y: 0, w: 1392, h: 1200, pressedOffset: { x: 0, y: 12 } },
+      },
+      expressions: {
+        default: 'assets/expr_default.png',
+        happy: 'assets/expr_happy.png',
+        angry: 'assets/expr_angry.png',
+        surprised: 'assets/expr_surprised.png',
+        thinking: 'assets/expr_thinking.png',
+        shy: 'assets/expr_shy.png',
+        sleepy: 'assets/expr_sleepy.png',
+        speechless: 'assets/expr_speechless.png',
+      },
+      bubble: {
+        x: 436, y: 30, w: 520, h: 300,
+        background: '#ffffff', borderColor: '#7aa8e8', borderWidth: 4, radius: 28,
+        titleColor: '#2b3a55', textColor: '#3a4a60',
+        titleSize: 40, fontSize: 32, lineHeight: 1.4,
+        padding: '20px 30px 16px', maxChars: 3000, holdMs: 2600,
+        shadow: '0 6px 18px rgba(90, 140, 200, 0.18)',
+        tail: { x: 230, w: 56, h: 44, fill: '#ffffff', stroke: '#7aa8e8', strokeWidth: 4 },
+      },
+      speech: {
+        x: 1040, y: 50, w: 300, maxH: 300,
+        background: '#ffffff', borderColor: '#a9d5c4', borderWidth: 3, radius: 24,
+        textColor: '#33474a', fontSize: 30, lineHeight: 1.4,
+        padding: '14px 20px', maxChars: 90, holdMs: 4200,
+        shadow: '0 4px 14px rgba(90, 150, 140, 0.14)',
+      },
+      behavior: {
+        idleSleepMs: 180000,
+        expressions: { idle: 'default', thinking: 'thinking', happy: 'happy', surprised: 'surprised', sleepy: 'sleepy', tool: 'thinking' },
+      },
+    };
+
+    const petCSS =
+      '.dsh-gz-pet{position:fixed;z-index:900;pointer-events:none;overflow:visible;user-select:none;-webkit-user-select:none;font-family:"Microsoft YaHei","PingFang SC",sans-serif;}' +
+      '.dsh-gz-pet-stage{position:absolute;left:0;top:0;transform-origin:0 0;pointer-events:none;overflow:visible;perspective:1100px;}' +
+      '.dsh-gz-pet-char{position:absolute;left:0;top:0;width:100%;height:100%;z-index:2;transform-origin:50% 88%;transform:translateY(var(--pet-lift,0px)) rotateX(var(--pet-rx,0deg)) rotateY(var(--pet-ry,0deg)) rotateZ(var(--pet-swing,0deg));transition:transform .2s ease-out;pointer-events:none;}' +
+      '.dsh-gz-pet.is-hover .dsh-gz-pet-char{--pet-lift:-5px;}' +
+      '.dsh-gz-pet.is-pressing .dsh-gz-pet-char{transition:none;}' +
+      '.dsh-gz-pet-body{position:absolute;left:0;top:0;width:100%;height:100%;transform-origin:50% 92%;animation:gz-pet-breathe 4.2s ease-in-out infinite;will-change:transform;}' +
+      '.dsh-gz-pet-fx{position:absolute;left:0;top:0;width:100%;height:100%;transform-origin:50% 90%;}' +
+      '.dsh-gz-pet-fx-poke{animation:gz-pet-poke .5s cubic-bezier(.28,1.4,.42,1) 1;}' +
+      '.dsh-gz-pet-fx-jump{animation:gz-pet-jump .62s cubic-bezier(.3,1.15,.4,1) 1;}' +
+      '.dsh-gz-pet.is-pressing .dsh-gz-pet-body{animation:none;transform:translateY(1.5%) scale(1.035,.94);transition:transform .09s ease-out;}' +
+      '.dsh-gz-pet[data-mood="talk"] .dsh-gz-pet-body{animation:gz-pet-talk .6s ease-in-out infinite alternate;}' +
+      '.dsh-gz-pet[data-mood="think"] .dsh-gz-pet-body{animation:gz-pet-think 2.8s ease-in-out infinite;}' +
+      '.dsh-gz-pet[data-mood="tool"] .dsh-gz-pet-body{animation:gz-pet-tool .42s ease-in-out infinite alternate;}' +
+      '.dsh-gz-pet[data-mood="sleep"] .dsh-gz-pet-body{animation:gz-pet-sleep 6s ease-in-out infinite;}' +
+      '.dsh-gz-pet-shadow{position:absolute;z-index:0;left:25%;right:25%;bottom:1.5%;height:5%;border-radius:50%;background:radial-gradient(ellipse at 50% 50%,rgba(40,60,90,.30) 0%,rgba(40,60,90,.12) 45%,rgba(40,60,90,0) 72%);filter:blur(3px);pointer-events:none;}' +
+      '.dsh-gz-pet-desk{position:absolute;z-index:1;pointer-events:none;}' +
+      '.dsh-gz-pet-sway{position:absolute;left:0;top:0;width:100%;height:100%;transform-origin:50% 94%;animation:gz-pet-sway 3.8s ease-in-out infinite;}' +
+      '.dsh-gz-pet-layer{position:absolute;pointer-events:none;-webkit-user-drag:none;user-select:none;image-rendering:auto;-webkit-backface-visibility:hidden;backface-visibility:hidden;}' +
+      '.dsh-gz-pet-face{animation:gz-pet-face-in .22s ease-out both;}' +
+      '@keyframes gz-pet-breathe{0%,100%{transform:translateY(0) scale(1,1)}50%{transform:translateY(-.6%) scale(1.008,1.012)}}' +
+      '@keyframes gz-pet-sway{0%,100%{transform:rotate(-.6deg) translateX(-.15%)}50%{transform:rotate(.6deg) translateX(.15%)}}' +
+      '@keyframes gz-pet-talk{from{transform:translateY(0) rotate(0)}to{transform:translateY(-1.3%) rotate(-.8deg)}}' +
+      '@keyframes gz-pet-think{0%,100%{transform:rotate(-1.2deg)}50%{transform:rotate(1.2deg)}}' +
+      '@keyframes gz-pet-tool{from{transform:translateY(0) rotate(-.7deg)}to{transform:translateY(-1.5%) rotate(.7deg)}}' +
+      '@keyframes gz-pet-sleep{0%,100%{transform:translateY(0) scale(1,1)}50%{transform:translateY(1.1%) scale(1.012,.982)}}' +
+      '@keyframes gz-pet-poke{0%{transform:translateY(0) scale(1,1)}20%{transform:translateY(1.5%) scale(1.06,.92)}45%{transform:translateY(-3%) scale(.96,1.05)}70%{transform:translateY(.5%) scale(1.02,.98)}100%{transform:translateY(0) scale(1,1)}}' +
+      '@keyframes gz-pet-jump{0%{transform:translateY(0) scale(1,1) rotate(0)}15%{transform:translateY(1.5%) scale(1.05,.93) rotate(0)}45%{transform:translateY(-10%) scale(.97,1.04) rotate(180deg)}75%{transform:translateY(-2%) scale(1.02,.98) rotate(330deg)}100%{transform:translateY(0) scale(1,1) rotate(360deg)}}' +
+      '@keyframes gz-pet-face-in{from{opacity:.65;transform:scale(1.012)}to{opacity:1;transform:scale(1)}}' +
+      '@media (prefers-reduced-motion: reduce){.dsh-gz-pet-char{transition:none;transform:none;}.dsh-gz-pet-sway,.dsh-gz-pet-body,.dsh-gz-pet-fx,.dsh-gz-pet-face{animation:none !important;}}' +
+      '.dsh-gz-pet-hit{position:absolute;pointer-events:auto;cursor:grab;touch-action:none;}' +
+      '.dsh-gz-pet-hit:active{cursor:grabbing;}' +
+      '.dsh-gz-pet-bubble{position:absolute;z-index:10;box-sizing:border-box;border-style:solid;display:flex;flex-direction:column;overflow:visible;opacity:0;transform:translateY(10px);transform-origin:50% 100%;transition:opacity .22s ease,transform .22s ease;pointer-events:none;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility;}' +
+      '.dsh-gz-pet-bubble.show{opacity:1;transform:translateY(0);}' +
+      '.dsh-gz-pet-bubble-head{display:flex;align-items:baseline;gap:6px;font-weight:700;line-height:1.1;margin-bottom:6px;flex:none;}' +
+      '.dsh-gz-pet-dots i{font-style:normal;animation:gz-pet-dot 1.4s infinite;opacity:.25;margin-left:2px;}' +
+      '.dsh-gz-pet-dots i:nth-child(2){animation-delay:.2s;}' +
+      '.dsh-gz-pet-dots i:nth-child(3){animation-delay:.4s;}' +
+      '@keyframes gz-pet-dot{0%,60%,100%{opacity:.25}30%{opacity:1}}' +
+      '.dsh-gz-pet-bubble-text{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;pointer-events:auto;scrollbar-width:thin;white-space:pre-wrap;word-break:break-word;overscroll-behavior:contain;}' +
+      '.dsh-gz-pet-tail{position:absolute;top:calc(100% - 4px);overflow:visible;}' +
+      '.dsh-gz-pet-speech{position:absolute;z-index:11;box-sizing:border-box;border-style:solid;white-space:pre-wrap;word-break:break-word;overflow-y:auto;overflow-x:hidden;opacity:0;transform:translateY(6px);transform-origin:0 100%;transition:opacity .18s ease,transform .18s ease;pointer-events:none;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility;}' +
+      '.dsh-gz-pet-speech.show{opacity:1;transform:translateY(0);}' +
+      '.dsh-gz-pet-hint{position:absolute;left:50%;top:-22px;transform:translateX(-50%);white-space:nowrap;padding:2px 8px;border-radius:10px;background:rgba(255,255,255,.85);border:1px solid #c9d8ea;color:#2b3a55;font-size:11px;pointer-events:none;}' +
+      '.dsh-gz-pet-menu{position:fixed;z-index:100000;min-width:170px;max-width:280px;max-height:calc(100vh - 16px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;background:rgba(255,255,255,.98);border:1px solid #c9d8ea;border-radius:10px;box-shadow:0 8px 22px rgba(60,90,130,.25);padding:6px;font-size:13px;color:#2b3a55;pointer-events:auto;user-select:none;}' +
+      '.dsh-gz-pet-menu-title{color:#8a99ad;font-size:11px;padding:4px 8px 2px;}' +
+      '.dsh-gz-pet-menu-row{display:flex;gap:6px;flex-wrap:wrap;padding:2px 6px 6px;}' +
+      '.dsh-gz-pet-menu button{border:1px solid #c9d8ea;background:#f7fbff;border-radius:6px;color:#2b3a55;font-size:12px;cursor:pointer;padding:4px 8px;font-family:inherit;}' +
+      '.dsh-gz-pet-menu button.on{background:#dcecff;border-color:#8fb8e8;font-weight:700;}' +
+      '.dsh-gz-pet-menu .dsh-gz-pet-hide{width:calc(100% - 12px);margin:2px 6px 4px;text-align:left;color:#b83a3a;}' +
+      '.dsh-gz-pet-menu-status{color:#8a99ad;font-size:11px;padding:0 8px 4px;line-height:1.4;word-break:break-all;}' +
+      '.dsh-gz-pet-menu-status.bad{color:#b83a3a;}' +
+      '.dsh-gz-pet-say{position:absolute;z-index:20;box-sizing:border-box;display:flex;flex-direction:column;gap:4px;padding:8px 10px;background:#fff;border:1px solid #9cc3ea;border-radius:12px;box-shadow:0 6px 18px rgba(90,140,200,.22);pointer-events:auto;user-select:text;-webkit-user-select:text;font-family:"Microsoft YaHei","PingFang SC",sans-serif;}' +
+      '.dsh-gz-pet-say-row{display:flex;gap:6px;align-items:center;margin:0;}' +
+      '.dsh-gz-pet-say-input{flex:1 1 auto;min-width:0;box-sizing:border-box;border:1px solid #c9d8ea;border-radius:8px;padding:4px 8px;font-size:12px;line-height:1.4;color:#2b3a55;background:#fff;outline:none;font-family:inherit;pointer-events:auto;user-select:text;-webkit-user-select:text;}' +
+      '.dsh-gz-pet-say-input:focus{border-color:#7aa8e8;}' +
+      '.dsh-gz-pet-say-input:disabled{background:#f5f8fc;color:#8a99ad;}' +
+      '.dsh-gz-pet-say-row button{flex:none;border:1px solid #8fb8e8;background:#dcecff;border-radius:8px;color:#2b3a55;font-size:12px;padding:4px 10px;cursor:pointer;font-family:inherit;}' +
+      '.dsh-gz-pet-say-row button:disabled{opacity:.6;cursor:default;}' +
+      '.dsh-gz-pet-say-err{font-size:11px;line-height:1.3;color:#b83a3a;white-space:normal;word-break:break-word;}' +
+      '.dsh-gz-pet-restore{position:fixed;z-index:900;right:18px;bottom:18px;padding:6px 14px;border-radius:16px;border:1px solid #9cc3ea;background:rgba(255,255,255,.92);color:#2b3a55;font-family:"Microsoft YaHei","PingFang SC",sans-serif;font-size:12px;box-shadow:0 4px 14px rgba(60,90,130,.18);cursor:pointer;pointer-events:auto;user-select:none;}' +
+      '.dsh-gz-pet-restore:hover{background:#eef6ff;border-color:#7aa8e8;}';
+    try {
+      if (typeof document !== 'undefined' && !document.querySelector('style[data-gz-css="whale-toolkit/pet.css"]')) {
+        const tag = document.createElement('style');
+        tag.dataset.gzCss = 'whale-toolkit/pet.css';
+        tag.textContent = petCSS;
+        (document.head || document.documentElement).appendChild(tag);
+      }
+    } catch (e) {
+      /* 注入样式失败只影响外观 */
+    }
+
+    function petLocalGet(key, fallback) {
+      try {
+        const v = localStorage.getItem(key);
+        return v === null || v === undefined ? fallback : v;
+      } catch (e) {
+        return fallback;
+      }
+    }
+    function petLocalSet(key, value) {
+      try {
+        localStorage.setItem(key, String(value));
+      } catch (e) {
+        /* 无痕模式 */
+      }
+      try {
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') window.dispatchEvent(new Event('whale-toolkit-pet-change'));
+      } catch (e) {
+        /* ignore */
+      }
+    }
+
+    function petIsNum(v) { return typeof v === 'number' && isFinite(v); }
+    function petIsStr(v) { return typeof v === 'string' && v.length > 0; }
+    function petNum(v, d) { return petIsNum(v) ? v : d; }
+    function petStr(v, d) { return petIsStr(v) ? v : d; }
+    function petNormPath(p) { return String(p || '').replace(/\\/g, '/').replace(/^\.\//, ''); }
+    function petSafePath(p) {
+      if (typeof p !== 'string' || !p.trim()) return null;
+      const s = petNormPath(p).trim();
+      if (s.charAt(0) === '/' || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s) || s.indexOf('..') >= 0 || s.indexOf('\0') >= 0) return null;
+      return s;
+    }
+    /** 角色实际渲染框（canvas 坐标）：pack.body 没有就退回 base 层矩形。 */
+    function petRect(v, cv, fallback) {
+      const f = fallback || { x: 0, y: 0, w: cv.w, h: cv.h };
+      if (!v || typeof v !== 'object') return { x: f.x || 0, y: f.y || 0, w: f.w || cv.w, h: f.h || cv.h };
+      return { x: petNum(v.x, f.x || 0), y: petNum(v.y, f.y || 0), w: petNum(v.w, f.w || cv.w), h: petNum(v.h, f.h || cv.h) };
+    }
+    function petLayer(v, cv, fallback) {
+      if (typeof v === 'string') {
+        const src = petSafePath(v);
+        const f = fallback || { x: 0, y: 0, w: cv.w, h: cv.h };
+        return src ? { src, x: f.x, y: f.y, w: f.w, h: f.h, pressedSrc: null } : null;
+      }
+      if (!v || typeof v !== 'object' || typeof v.src !== 'string') return null;
+      const src = petSafePath(v.src);
+      if (!src) return null;
+      return {
+        src,
+        x: petNum(v.x, 0), y: petNum(v.y, 0),
+        w: petNum(v.w, cv.w), h: petNum(v.h, cv.h),
+        pressedSrc: petIsStr(v.pressedSrc) ? petSafePath(v.pressedSrc) : null,
+      };
+    }
+    function petNormPack(raw) {
+      const r = raw && typeof raw === 'object' ? raw : {};
+      const cv = r.canvas && typeof r.canvas === 'object'
+        ? { w: Math.round(petNum(r.canvas.w, 1392)), h: Math.round(petNum(r.canvas.h, 1200)) }
+        : { w: 1392, h: 1200 };
+      const li = r.layers && typeof r.layers === 'object' ? r.layers : {};
+      const layers = { base: petLayer(li.base, cv), handLeft: petLayer(li.handLeft, cv), handRight: petLayer(li.handRight, cv), desk: petLayer(li.desk, cv) };
+      const expressions = {};
+      // 字符串写的表情图 = 叠在 base 上的一整张图：跟 base 用同一个矩形，
+      // 别铺满整块 canvas（canvas 比图高时会把立绘纵向拉长）。
+      const exprBox = layers.base || { x: 0, y: 0, w: cv.w, h: cv.h };
+      if (r.expressions && typeof r.expressions === 'object') {
+        Object.keys(r.expressions).forEach((k) => {
+          const layer = petLayer(r.expressions[k], cv, exprBox);
+          if (layer) expressions[k] = layer;
+        });
+      }
+      const b = r.bubble && typeof r.bubble === 'object' ? r.bubble : {};
+      const ti = b.tail && typeof b.tail === 'object' ? b.tail : {};
+      const bw = petNum(b.w, Math.round(cv.w * 0.48));
+      const bh = petNum(b.h, Math.round(cv.h * 0.31));
+      const bubble = {
+        x: petNum(b.x, 0), y: petNum(b.y, 0), w: bw, h: bh,
+        background: petStr(b.background, '#ffffff'), borderColor: petStr(b.borderColor, '#9cc3ea'),
+        borderWidth: petNum(b.borderWidth, 4), radius: petNum(b.radius, 30),
+        titleColor: petStr(b.titleColor, '#2b3a55'), textColor: petStr(b.textColor, '#3a4a60'),
+        titleSize: petNum(b.titleSize, 42), fontSize: petNum(b.fontSize, 34), lineHeight: petNum(b.lineHeight, 1.44),
+        padding: petStr(b.padding, '22px 34px 18px'), maxChars: petNum(b.maxChars, 700), holdMs: petNum(b.holdMs, 2600),
+        shadow: petStr(b.shadow, '0 6px 18px rgba(90, 140, 200, 0.18)'),
+        tail: {
+          x: petNum(ti.x, Math.round((bw - petNum(ti.w, 60)) / 2)),
+          w: petNum(ti.w, 60), h: petNum(ti.h, 46),
+          fill: petStr(ti.fill, petStr(b.background, '#ffffff')),
+          stroke: petStr(ti.stroke, petStr(b.borderColor, '#9cc3ea')),
+          strokeWidth: petNum(ti.strokeWidth, 4),
+        },
+      };
+      const sp = r.speech && typeof r.speech === 'object' ? r.speech : {};
+      const speech = {
+        x: petNum(sp.x, cv.w - 340), y: petNum(sp.y, 40), w: petNum(sp.w, 330), maxH: petNum(sp.maxH, 330),
+        background: petStr(sp.background, '#ffffff'), borderColor: petStr(sp.borderColor, '#f3b7c6'),
+        borderWidth: petNum(sp.borderWidth, 3), radius: petNum(sp.radius, 26),
+        textColor: petStr(sp.textColor, '#4a3b46'), fontSize: petNum(sp.fontSize, 31), lineHeight: petNum(sp.lineHeight, 1.4),
+        padding: petStr(sp.padding, '16px 22px'), maxChars: petNum(sp.maxChars, 170), holdMs: petNum(sp.holdMs, 4200),
+        shadow: petStr(sp.shadow, '0 4px 14px rgba(200, 120, 150, 0.16)'),
+      };
+      const beh = r.behavior && typeof r.behavior === 'object' ? r.behavior : {};
+      const be = beh.expressions && typeof beh.expressions === 'object' ? beh.expressions : {};
+      const behavior = {
+        idleSleepMs: petNum(beh.idleSleepMs, 180000),
+        expressions: {
+          idle: petStr(be.idle, 'default'),
+          thinking: petStr(be.thinking, 'thinking'),
+          happy: petStr(be.happy, 'happy'),
+          surprised: petStr(be.surprised, 'surprised'),
+          sleepy: petStr(be.sleepy, 'sleepy'),
+          tool: petStr(be.tool, petStr(be.thinking, 'thinking')),
+        },
+      };
+      const sprites = {};
+      if (r.sprites && typeof r.sprites === 'object') {
+        Object.keys(r.sprites).forEach((k) => {
+          const from = petSafePath(k);
+          const to = petSafePath(r.sprites[k]);
+          if (from && to) sprites[from] = to;
+        });
+      }
+      return {
+        schema: 'whale-pet-pack/1',
+        id: petStr(r.id, 'example'),
+        name: petStr(r.name, petStr(r.id, '桌宠')),
+        canvas: cv, layers, expressions, bubble, speech, behavior,
+        reactions: petNormReactions(r.reactions),
+        displayScale: petNum(r.displayScale, 1),
+        body: petRect(r.body, cv, layers.base || { x: 0, y: 0, w: cv.w, h: cv.h }),
+        hit: petHitDeclared(r.hit),
+        sprites,
+        base: '',
+      };
+    }
+    /** 显示尺寸：宽度按预设 × 包自带 displayScale，高度按 canvas 比例算（整个 stage 等比缩放，不拉伸）。 */
+    function petStageMetrics(pack, sizeKey) {
+      const cv = pack && pack.canvas && pack.canvas.w > 0 && pack.canvas.h > 0 ? pack.canvas : { w: 1392, h: 1200 };
+      const base = PET_SIZES[sizeKey] || PET_SIZES.medium;
+      const raw = petNum(pack && pack.displayScale, 1);
+      const ds = raw >= 0.4 && raw <= 2.5 ? raw : 1;
+      const width = Math.round(base * ds);
+      const scale = width / cv.w;
+      const height = Math.round(cv.h * scale);
+      return { width, height, scale, displayScale: ds };
+    }
+    function petLayerView(pack, name, pressed) {
+      const l = pack && pack.layers && pack.layers[name];
+      if (!l) return null;
+      return { src: pressed && l.pressedSrc ? l.pressedSrc : l.src, x: l.x, y: l.y, w: l.w, h: l.h };
+    }
+    function petExprLayer(pack, name) {
+      const ex = (pack && pack.expressions) || {};
+      if (name && ex[name]) return ex[name];
+      return ex.default || null;
+    }
+    function petEventExpr(pack, name) {
+      const map = (pack && pack.behavior && pack.behavior.expressions) || {};
+      const ex = (pack && pack.expressions) || {};
+      const want = map[name];
+      if (want && ex[want]) return want;
+      if (ex[name]) return name;
+      if (ex.default) return 'default';
+      const keys = Object.keys(ex);
+      return keys.length ? keys[0] : null;
+    }
+    function petAssetUrl(pack, rel) {
+      const base = pack && pack.base ? pack.base : '';
+      const raw = String(rel || '');
+      const mapped = pack && pack.sprites && pack.sprites[raw] ? pack.sprites[raw] : raw;
+      return PET_BASE + '/' + base + mapped.split('/').map(encodeURIComponent).join('/');
+    }
+    /** 把 '22px 34px 18px' 这类 CSS 长度按 k 缩放，并给个最小 px（气泡/说话泡内边距用）。 */
+    function petScaleCss(s, k, minPx) {
+      const min = typeof minPx === 'number' ? minPx : 0;
+      return String(s == null ? '' : s).replace(/(-?\d*\.?\d+)px/g, (m, n) => {
+        const v = Math.max(min, Number(n) * k);
+        return (Math.round(v * 100) / 100) + 'px';
+      });
+    }
+    /** 气泡/说话泡按真实 CSS 像素排（不参与 transform 缩放，字号下限 13/12.5）；
+     *  位置锚在角色本体（pack.body）头顶正上方 8px；思考泡/说话泡横向拉长（宽度跟着文字走，
+     *  可以超出舞台宽度、最多 screenW-16 / 900px），高度保持矮（约 2–4 行，最长文本最多占屏高 42%）。 */
+    function petTextMetrics(pack, scale, opts) {
+      const cv = pack.canvas;
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const screenW = petNum(o.screenW, 1280);
+      const screenH = petNum(o.screenH, 800);
+      const bText = typeof o.bubbleText === 'string' ? o.bubbleText : '';
+      const sText = typeof o.speechText === 'string' ? o.speechText : '';
+      const stageW = Math.round(cv.w * scale);
+      const stageH = Math.round(cv.h * scale);
+      const b = pack.bubble;
+      const sp = pack.speech;
+      const body = pack.body && pack.body.w > 0 && pack.body.h > 0 ? pack.body : { x: 0, y: 0, w: cv.w, h: cv.h };
+      const headTop = Math.round(body.y * scale);
+      const headCx = Math.round((body.x + body.w / 2) * scale);
+      const gap = 8;
+      const anchorBottom = Math.max(0, stageH - headTop + gap);
+      const titleSize = Math.max(13, Math.round(b.titleSize * scale));
+      const fontB = Math.max(13, Math.round(b.fontSize * scale));
+      const lineB = fontB * (b.lineHeight || 1.44);
+      const maxBubbleW = Math.max(180, Math.min(screenW - 16, 900));
+      const needB = Math.ceil((bText.length + 4) * fontB / 3) + 32;
+      const bubbleW = Math.max(120, Math.min(maxBubbleW, Math.round(Math.max(stageW, 420, needB))));
+      // 限高：更矮的上限（260px 或屏高 30%），超出在内部滚动（横向加宽、字号不变）
+      const bubbleMaxH = Math.max(96, Math.min(260, Math.round(screenH * 0.30)));
+      const bubbleLeft = Math.round(headCx - bubbleW / 2);
+      const tailW = Math.max(18, Math.round(b.tail.w * scale));
+      const tailH = Math.max(12, Math.round(b.tail.h * scale));
+      const tailX = Math.max(8, Math.min(Math.round(headCx - bubbleLeft - tailW / 2), bubbleW - tailW - 8));
+      const fontS = Math.max(12.5, Math.round(sp.fontSize * scale * 2) / 2);
+      const lineS = fontS * (sp.lineHeight || 1.4);
+      const maxSpeechW = Math.max(160, Math.min(screenW - 16, 380));
+      const needS = Math.ceil((sText.length + 2) * fontS / 2) + 28;
+      const speechW = Math.max(140, Math.min(maxSpeechW, Math.round(Math.max(Math.round(sp.w * scale), 200, needS))));
+      const speechMaxH = Math.max(90, Math.min(220, Math.round(screenH * 0.28)));
+      return {
+        stageW, stageH, headTop, headCx, gap,
+        bubble: {
+          left: bubbleLeft,
+          bottom: anchorBottom,
+          width: bubbleW,
+          maxH: bubbleMaxH,
+          borderWidth: Math.max(1, Math.round(b.borderWidth * scale)),
+          radius: Math.max(8, Math.round(b.radius * scale)),
+          titleSize,
+          fontSize: fontB,
+          padding: petScaleCss(b.padding, scale, 6),
+          tailX, tailW, tailH,
+          tailStroke: Math.max(1, Math.round(b.tail.strokeWidth * scale)),
+        },
+        speech: {
+          left: Math.round(headCx - speechW / 2),
+          bottom: anchorBottom,
+          width: speechW,
+          maxH: speechMaxH,
+          borderWidth: Math.max(1, Math.round(sp.borderWidth * scale)),
+          radius: Math.max(8, Math.round(sp.radius * scale)),
+          fontSize: fontS,
+          padding: petScaleCss(sp.padding, scale, 5),
+        },
+      };
+    }
+    /* ---- 命中区域（点击/拖拽/悬停）：只覆盖角色轮廓，透明处点击穿透 ----
+     * 画布坐标下的矩形并集（pack.hit 可手写；不写就按 base 图不透明像素自动算）。
+     * 页内浮层把命中矩形转成 CSS clip-path: path(...) 贴在命中 div 上，
+     * 被裁掉的透明区域不接收鼠标事件，点下去会穿透到下面的页面。
+     * 独立桌面窗口（不在本仓库）也可以按同一套 hit/body 字段自己算命中。 */
+    function petHitRectOk(r) {
+      if (!r || typeof r !== 'object' || Array.isArray(r)) return false;
+      return ['x', 'y', 'w', 'h'].every((k) => petIsNum(r[k])) && r.w > 0 && r.h > 0;
+    }
+    /** pet.json 里的 hit（{x,y,w,h} 或 {rects:[...]}）→ 画布坐标矩形数组；没写/不合法返回 null。 */
+    function petHitDeclared(h) {
+      if (!h || typeof h !== 'object' || Array.isArray(h)) return null;
+      const clean = (r) => ({ x: r.x, y: r.y, w: r.w, h: r.h });
+      if (Array.isArray(h.rects)) {
+        const rects = h.rects.filter(petHitRectOk).map(clean);
+        return rects.length ? rects : null;
+      }
+      return petHitRectOk(h) ? [clean(h)] : null;
+    }
+    /** 矩形并集的外接框（画布坐标）。 */
+    function petRectsBox(rects) {
+      let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
+      (rects || []).forEach((r) => {
+        if (!petHitRectOk(r)) return;
+        x1 = Math.min(x1, r.x); y1 = Math.min(y1, r.y);
+        x2 = Math.max(x2, r.x + r.w); y2 = Math.max(y2, r.y + r.h);
+      });
+      if (!isFinite(x1) || !isFinite(y1) || x2 <= x1 || y2 <= y1) return null;
+      return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+    }
+    /** 不透明小格蒙版（cols×rows，行优先 0/1）→ 命中矩形（画布坐标）：行内合并连续格，纵向合并同跨度的行。 */
+    function petHitRectsFromMask(cells, cols, rows, box) {
+      const c = Math.max(0, Math.floor(petNum(cols, 0)));
+      const r = Math.max(0, Math.floor(petNum(rows, 0)));
+      const b = box && petIsNum(box.w) && petIsNum(box.h) && box.w > 0 && box.h > 0 ? box : null;
+      if (!b || !c || !r || !cells || cells.length < c * r) return [];
+      const cw = b.w / c, ch = b.h / r;
+      const active = new Map();
+      const out = [];
+      const close = (a) => out.push({ x: b.x + a.c0 * cw, y: b.y + a.r0 * ch, w: (a.c1 - a.c0) * cw, h: (a.r1 - a.r0) * ch });
+      for (let row = 0; row < r; row++) {
+        const seen = new Set();
+        let col = 0;
+        while (col < c) {
+          if (!cells[row * c + col]) { col++; continue; }
+          const c0 = col;
+          while (col < c && cells[row * c + col]) col++;
+          const key = c0 + ':' + col;
+          seen.add(key);
+          const a = active.get(key);
+          if (a) a.r1 = row + 1;
+          else active.set(key, { c0, c1: col, r0: row, r1: row + 1 });
+        }
+        for (const [key, a] of [...active]) {
+          if (!seen.has(key)) { active.delete(key); close(a); }
+        }
+      }
+      for (const a of active.values()) close(a);
+      out.sort((p, q) => (p.y - q.y) || (p.x - q.x) || (p.h - q.h));
+      return out;
+    }
+    /** 命中矩形 → CSS clip-path 的 path("...") 字符串（相对 box 左上角，已按 scale 换成 CSS 像素）。 */
+    function petHitPath(rects, box, scale) {
+      const s = petIsNum(scale) && scale > 0 ? scale : 1;
+      const ox = box && petIsNum(box.x) ? box.x : 0;
+      const oy = box && petIsNum(box.y) ? box.y : 0;
+      const f = (n) => Math.round(n * 100) / 100;
+      const parts = [];
+      for (const rect of rects || []) {
+        if (!petHitRectOk(rect)) continue;
+        const x1 = f((rect.x - ox) * s), y1 = f((rect.y - oy) * s);
+        const x2 = f((rect.x + rect.w - ox) * s), y2 = f((rect.y + rect.h - oy) * s);
+        if (x2 <= x1 || y2 <= y1) continue;
+        parts.push('M' + x1 + ' ' + y1 + 'H' + x2 + 'V' + y2 + 'H' + x1 + 'Z');
+      }
+      return parts.length ? 'path("' + parts.join(' ') + '")' : '';
+    }
+    /** 点 (x,y) 在不在命中矩形并集里（画布坐标，给独立窗口/测试用）。 */
+    function petHitTest(rects, x, y) {
+      if (!petIsNum(x) || !petIsNum(y)) return false;
+      for (const r of rects || []) {
+        if (!petHitRectOk(r)) continue;
+        if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return true;
+      }
+      return false;
+    }
+    /** 命中区域初始值（纯函数）：写了 hit 用它；没写先用 body（角色本体框）→ base 层框 → canvas 兜底，
+     *  auto=true 表示浏览器里读完 base 图透明像素后会换成更贴轮廓的矩形。 */
+    function petHitInit(pack) {
+      const cv = (pack && pack.canvas) || { w: 1392, h: 1200 };
+      const declared = pack && Array.isArray(pack.hit) && pack.hit.length ? pack.hit : null;
+      if (declared) {
+        const box = petRectsBox(declared);
+        if (box) return { box, rects: declared, clip: true, auto: false };
+      }
+      const body = pack && pack.body;
+      if (body && petIsNum(body.w) && petIsNum(body.h) && body.w > 0 && body.h > 0) {
+        const rect = { x: petNum(body.x, 0), y: petNum(body.y, 0), w: body.w, h: body.h };
+        return { box: rect, rects: [rect], clip: false, auto: true };
+      }
+      const bl = pack && pack.layers && pack.layers.base;
+      if (bl && petIsNum(bl.w) && petIsNum(bl.h) && bl.w > 0 && bl.h > 0) {
+        const rect = { x: petNum(bl.x, 0), y: petNum(bl.y, 0), w: bl.w, h: bl.h };
+        return { box: rect, rects: [rect], clip: false, auto: true };
+      }
+      const rect = { x: 0, y: 0, w: petNum(cv.w, 1392), h: petNum(cv.h, 1200) };
+      return { box: rect, rects: [rect], clip: false, auto: true };
+    }
+    /** 读 base 图的不透明像素，压成 cols×rows 的 0/1 蒙版；拿不到 canvas/图片（老浏览器、测试环境）回调 null。 */
+    function petLoadHitCells(pack, cols, rows, done) {
+      if (typeof Image !== 'function' || typeof document === 'undefined' || typeof document.createElement !== 'function') {
+        done(null);
+        return () => {};
+      }
+      const base = pack && pack.layers && pack.layers.base;
+      if (!base || !(base.w > 0) || !(base.h > 0)) { done(null); return () => {}; }
+      let cancelled = false;
+      const img = new Image();
+      img.onload = () => {
+        if (cancelled) return;
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = cols; canvas.height = rows;
+          const ctx = canvas.getContext && canvas.getContext('2d');
+          if (!ctx || typeof ctx.drawImage !== 'function' || typeof ctx.getImageData !== 'function') { done(null); return; }
+          ctx.clearRect(0, 0, cols, rows);
+          if ('imageSmoothingEnabled' in ctx) ctx.imageSmoothingEnabled = true;
+          if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(img, 0, 0, cols, rows);
+          const data = ctx.getImageData(0, 0, cols, rows).data;
+          const cells = new Uint8Array(cols * rows);
+          for (let i = 0; i < cols * rows; i++) cells[i] = data[i * 4 + 3] >= 24 ? 1 : 0;
+          if (!cancelled) done({ cols, rows, cells, box: { x: base.x, y: base.y, w: base.w, h: base.h } });
+        } catch (e) {
+          if (!cancelled) done(null);
+        }
+      };
+      img.onerror = () => { if (!cancelled) done(null); };
+      try { img.src = petAssetUrl(pack, base.src); } catch (e) { done(null); return () => {}; }
+      return () => { cancelled = true; };
+    }
+
+    function petPackUrl(id, file) {
+      return PET_BASE + '/packs/' + encodeURIComponent(id) + '/' + file;
+    }
+    function petFallbackPack() {
+      const pack = petNormPack(PET_FALLBACK_PACK);
+      pack.base = 'packs/example/';
+      return pack;
+    }
+    function loadPetPack(id) {
+      const want = /^[a-z0-9][a-z0-9_-]{0,31}$/.test(String(id || '')) ? String(id) : 'example';
+      return fetch(petPackUrl(want, 'pet.json'), { cache: 'no-store' }).then((res) => {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      }).then((raw) => {
+        const pack = petNormPack(raw);
+        if (!pack.layers.base) throw new Error('角色包缺 base 图层');
+        pack.id = want;
+        pack.base = 'packs/' + encodeURIComponent(want) + '/';
+        return pack;
+      });
+    }
+
+    /** 桌宠状态机：和 workspace 版 app.js 同一套口径（思考/说话/工具/表情/空闲困）。 */
+    function createPetEngine(setUi) {
+      const st = { expr: null, bubbleOn: false, bubbleTitle: '', bubbleBuf: '', bubbleKind: '', speechOn: false, speechBuf: '', speechDone: false, speechKind: '', lastEventAt: Date.now(), leftDown: false, rightDown: false, sleeping: false, action: '', actionSeq: 0, pokeCount: 0, lastPokeAt: -1e9, lastFidgetAt: -1e9, react: { streak: 0, lastAt: -1e9, lastReactAt: -1e9, faintUntil: 0 }, reactInfo: { streak: 0, reaction: null, region: 'other' } };
+      const timers = { bubble: null, bubbleClear: null, speech: null, exprBack: null };
+      let pack = null;
+      let emitTimer = null;
+      let lineCursor = {};
+      function snapshot() {
+        return { expr: st.expr, bubbleOn: st.bubbleOn, bubbleTitle: st.bubbleTitle, bubbleText: st.bubbleBuf, bubbleKind: st.bubbleKind, speechOn: st.speechOn, speechText: st.speechBuf, leftDown: st.leftDown, rightDown: st.rightDown, sleeping: st.sleeping, action: st.action, actionSeq: st.actionSeq };
+      }
+      function emit(now) {
+        if (now) {
+          if (emitTimer) { clearTimeout(emitTimer); emitTimer = null; }
+          setUi(snapshot());
+          return;
+        }
+        if (emitTimer) return;
+        emitTimer = setTimeout(() => { emitTimer = null; setUi(snapshot()); }, 40);
+      }
+      function evName(key) { return petEventExpr(pack, key); }
+      function setExpr(name) {
+        if (!pack || !name || st.expr === name) return;
+        st.expr = name;
+        emit();
+      }
+      function showBubble(kind, title) {
+        st.bubbleKind = kind;
+        st.bubbleTitle = title;
+        st.bubbleOn = true;
+      }
+      function hideBubble() {
+        st.bubbleOn = false;
+        clearTimeout(timers.bubbleClear);
+        timers.bubbleClear = setTimeout(() => { if (!st.bubbleOn) { st.bubbleBuf = ''; emit(); } }, 300);
+        emit();
+      }
+      function armBubbleHold() {
+        clearTimeout(timers.bubble);
+        timers.bubble = setTimeout(() => { if (st.bubbleOn) hideBubble(); }, pack ? pack.bubble.holdMs : 2600);
+      }
+      function pushReasoning(delta) {
+        if (!delta || !pack) return;
+        if (!st.bubbleOn || st.bubbleKind !== 'reasoning') {
+          if (st.bubbleKind !== 'reasoning') st.bubbleBuf = '';
+          showBubble('reasoning', '思考中');
+        }
+        st.bubbleBuf += delta;
+        if (st.bubbleBuf.length > pack.bubble.maxChars) st.bubbleBuf = st.bubbleBuf.slice(-pack.bubble.maxChars);
+        st.bubbleBuf = st.bubbleBuf.replace(/^\s+/, '');
+        armBubbleHold();
+        emit();
+      }
+      function pushTool(name, phase) {
+        if (phase !== 'start' || !pack) return;
+        showBubble('tool', '调用工具');
+        st.bubbleBuf = (name || '工具') + ' …';
+        armBubbleHold();
+        emit();
+      }
+      function hideSpeech() {
+        st.speechOn = false;
+        clearTimeout(timers.speech);
+        timers.speech = setTimeout(() => { if (!st.speechOn) { st.speechBuf = ''; st.speechDone = false; st.speechKind = ''; emit(); } }, 300);
+        emit();
+      }
+      /** 反应台词池里取下一句（每类池自己的轮换游标，按出现顺序循环）。 */
+      function nextLine(poolKey) {
+        const pool = petReactionPool(pack, poolKey);
+        const cur = lineCursor[pool.key] || 0;
+        lineCursor[pool.key] = cur + 1;
+        return pool.lines[cur % pool.lines.length];
+      }
+      /** 冒一句短话（戳/拖/说话泡用；不是流式正文，正文来了会顶掉）。 */
+      function sayLine(line, ms) {
+        if (!line) return;
+        st.speechKind = 'react';
+        st.speechDone = false;
+        st.speechBuf = String(line);
+        st.speechOn = true;
+        clearTimeout(timers.speech);
+        timers.speech = setTimeout(hideSpeech, Math.max(600, petNum(ms, 2600)));
+        emit();
+      }
+      /** 从台词池取一句冒出来（sayWait / sayDone 等），返回说出口的那句。 */
+      function sayPool(poolKey, ms) {
+        if (!pack) return '';
+        const line = nextLine(poolKey || 'sayWait');
+        sayLine(line, ms || 2800);
+        return line;
+      }
+      function pushSpeech(delta) {
+        if (!delta || !pack) return;
+        const max = Math.max(20, Math.floor(pack.speech.maxChars));
+        // 上一句是反应台词（不是流式正文）→ 清掉，别把正文接在台词后面
+        if (st.speechKind !== 'stream') { st.speechBuf = ''; st.speechDone = false; st.speechKind = 'stream'; }
+        // 说话泡只留开头（第一段/前 N 字）：到上限截断并加「…」，后面来的增量不再追加，绝不取尾巴
+        if (!st.speechDone) {
+          const next = (st.speechBuf + delta).replace(/^\s+/, '');
+          if (next.length > max) {
+            st.speechBuf = next.slice(0, Math.max(1, max - 1)).replace(/\s+$/, '') + '…';
+            st.speechDone = true;
+          } else {
+            st.speechBuf = next;
+          }
+        }
+        st.speechOn = true;
+        clearTimeout(timers.speech);
+        timers.speech = setTimeout(hideSpeech, pack.speech.holdMs);
+        emit();
+      }
+      function flashExpr(name, ms, backName) {
+        if (!name || !pack) return;
+        setExpr(name);
+        clearTimeout(timers.exprBack);
+        timers.exprBack = setTimeout(() => {
+          if (pack && Date.now() - st.lastEventAt < pack.behavior.idleSleepMs) setExpr(backName || evName('happy'));
+        }, ms);
+      }
+      /** 从候选表情里挑一个包真有的（表情图不同的）；都没有就返回 null。 */
+      function pickExpr(names, excludeSrc) {
+        const ex = (pack && pack.expressions) || {};
+        const hit = [];
+        names.forEach((k) => {
+          if (ex[k] && ex[k].src && ex[k].src !== excludeSrc) hit.push(k);
+        });
+        return hit.length ? hit[Math.floor(Math.random() * hit.length)] : null;
+      }
+      /** 被戳：连击状态机（petReactStep）。opts:{ region, mood }。返回这次有没有反应（弹一下、出字或换表情）。 */
+      function poke(opts) {
+        if (!pack) return false;
+        const o = opts && typeof opts === 'object' ? opts : {};
+        const now = Date.now();
+        const region = typeof o.region === 'string' && o.region ? o.region : 'other';
+        const mood = o.mood || null;
+        const step = petReactStep(st.react, now, mood);
+        st.react = step.next;
+        st.lastEventAt = now;
+        st.sleeping = false;
+        st.action = 'poke';
+        st.actionSeq += 1;
+        st.reactInfo = { streak: step.count || 0, reaction: step.reaction || null, region };
+        if (step.action === 'ignore') { emit(); return false; }
+        const reaction = step.reaction || 'poke';
+        const tired = !!(step.thresholds && step.thresholds.tired);
+        const poolKey = reaction === 'poke' ? (tired ? 'tired' : petRegionPoolKey(region)) : reaction;
+        const line = nextLine(poolKey);
+        const exprName = petReactionExpr(pack, reaction, mood);
+        if (reaction === 'dead') {
+          // 装死：表情停在 sleepy，只回一句极短的；10 秒内点一下叫醒（reaction:'wake'）
+          clearTimeout(timers.exprBack);
+          sayLine(line, 2400);
+          if (exprName) setExpr(exprName);
+        } else {
+          sayLine(line, 2600);
+          const holdMs = reaction === 'angry' ? 1800 : reaction === 'shy' ? 1600 : reaction === 'wake' ? 1000 : 1200;
+          if (exprName) flashExpr(exprName, holdMs);
+        }
+        emit();
+        return true;
+      }
+      /** 双击：跳一下 / 转个圈（表情走 reactions.expr.double，默认 surprised）。 */
+      function jump() {
+        if (!pack) return;
+        st.lastEventAt = Date.now();
+        st.sleeping = false;
+        st.action = 'jump';
+        st.actionSeq += 1;
+        const pick = petReactionExpr(pack, 'double', null);
+        if (pick) flashExpr(pick, 1100);
+        emit();
+      }
+      /** 拖拽松手：闪一下「被拎起来」的表情（reactions.expr.drag，默认 surprised）。 */
+      function drag() {
+        if (!pack) return;
+        st.lastEventAt = Date.now();
+        st.sleeping = false;
+        const pick = petReactionExpr(pack, 'drag', null);
+        if (pick) flashExpr(pick, 1000);
+        emit();
+      }
+      /** 待机小动作：闲着时随机闪一下别的表情；静态包（只有一张图）自动没有。 */
+      function fidget() {
+        if (!pack) return false;
+        const now = Date.now();
+        if (now - st.lastFidgetAt < 2200) return false;
+        const idle = evName('idle');
+        const idleSrc = pack.expressions[idle] ? pack.expressions[idle].src : '';
+        if (st.speechOn || st.bubbleOn || st.expr !== idle || st.sleeping) return false;
+        const pick = pickExpr(['thinking', 'surprised', 'shy', 'happy'], idleSrc);
+        if (!pick) return false;
+        st.lastFidgetAt = now;
+        flashExpr(pick, 700 + Math.floor(Math.random() * 400), idle);
+        return true;
+      }
+      function handle(ev) {
+        if (!ev || !ev.type || !pack) return;
+        st.lastEventAt = Date.now();
+        if (st.sleeping) { st.sleeping = false; setExpr(evName('happy')); }
+        switch (ev.type) {
+          case 'reasoning':
+            pushReasoning(ev.text || '');
+            setExpr(evName('thinking'));
+            break;
+          case 'text':
+            if (ev.text) { pushSpeech(ev.text); setExpr(evName('happy')); }
+            break;
+          case 'tool':
+            pushTool(ev.name, ev.phase);
+            setExpr(evName('tool'));
+            break;
+          case 'turn':
+            if (ev.phase === 'start') {
+              st.bubbleBuf = '';
+              hideSpeech();
+              setExpr(evName('thinking'));
+              emit();
+            } else if (ev.phase === 'end') {
+              armBubbleHold();
+              if (!st.speechOn) setExpr(evName('happy'));
+            }
+            break;
+          case 'user':
+            flashExpr(evName('surprised'), 1300);
+            break;
+          default:
+            break;
+        }
+      }
+      function tick() {
+        if (!pack) return;
+        if (!st.sleeping && Date.now() - st.lastEventAt >= pack.behavior.idleSleepMs) {
+          st.sleeping = true;
+          setExpr(evName('sleepy'));
+          hideSpeech();
+          emit();
+        }
+      }
+      function reset() {
+        clearTimeout(timers.bubble); clearTimeout(timers.bubbleClear); clearTimeout(timers.speech); clearTimeout(timers.exprBack);
+        st.bubbleOn = false; st.bubbleBuf = ''; st.bubbleTitle = ''; st.bubbleKind = '';
+        st.speechOn = false; st.speechBuf = ''; st.speechDone = false; st.speechKind = '';
+        st.leftDown = false; st.rightDown = false;
+        st.sleeping = false; st.action = '';
+        st.react = { streak: 0, lastAt: -1e9, lastReactAt: -1e9, faintUntil: 0 };
+        st.reactInfo = { streak: 0, reaction: null, region: 'other' };
+        lineCursor = {};
+        st.lastEventAt = Date.now();
+        st.expr = pack ? evName('idle') : null;
+        emit(true);
+      }
+      function setPack(next) {
+        pack = next || null;
+        reset();
+      }
+      function setHands(leftDown, rightDown) {
+        if (st.leftDown === !!leftDown && st.rightDown === !!rightDown) return;
+        st.leftDown = !!leftDown;
+        st.rightDown = !!rightDown;
+        emit();
+      }
+      function dispose() {
+        clearTimeout(timers.bubble); clearTimeout(timers.bubbleClear); clearTimeout(timers.speech); clearTimeout(timers.exprBack); clearTimeout(emitTimer);
+        emitTimer = null;
+      }
+      return { setPack, getPack: () => pack, handle, tick, reset, setHands, poke, jump, drag, say: sayLine, sayPool, reactInfo: () => st.reactInfo, fidget, dispose };
+    }
+
+    // 当前会话 id（由 HeaderActions 报进来）：桌宠只跟这个会话 + 它的子代理。
+    let petSessionId = '';
+    const petSessionListeners = new Set();
+    function setPetSessionId(id) {
+      const next = String(id || '');
+      if (next === petSessionId) return;
+      petSessionId = next;
+      petSessionListeners.forEach((fn) => { try { fn(next); } catch (e) { /* ignore */ } });
+    }
+    function usePetSessionId() {
+      const [sid, setSid] = useState(petSessionId);
+      useEffect(() => {
+        const fn = (v) => setSid(v);
+        petSessionListeners.add(fn);
+        fn(petSessionId);
+        return () => { petSessionListeners.delete(fn); };
+      }, []);
+      return sid;
+    }
+
+    function PetOverlay() {
+      const [enabled, setEnabled] = useState(() => featureFlags.pet !== false && petLocalGet(PET_KEYS.show, '0') === '1');
+      // 桌宠模块 / 功能开关有没有开：模块停用（或 pet.enabled=false）时浮层整个不显示、也不连 SSE
+      const [moduleOn, setModuleOn] = useState(() => featureFlags.pet !== false);
+      const active = enabled && moduleOn;
+      const [packId, setPackId] = useState(() => petLocalGet(PET_KEYS.pack, 'example'));
+      const [sizeKey, setSizeKey] = useState(() => petLocalGet(PET_KEYS.size, 'medium'));
+      const [pack, setPack] = useState(null);
+      const [packList, setPackList] = useState(PET_FALLBACK_LIST);
+      const [hitShape, setHitShape] = useState(null);
+      const [ui, setUi] = useState({ expr: null, bubbleOn: false, bubbleTitle: '', bubbleText: '', bubbleKind: '', speechOn: false, speechText: '', leftDown: false, rightDown: false, sleeping: false, action: '', actionSeq: 0 });
+      const [hover, setHover] = useState(false);
+      const [pressing, setPressing] = useState(false);
+      const [pos, setPos] = useState(() => {
+        try {
+          const raw = localStorage.getItem(PET_KEYS.pos);
+          const p = raw ? JSON.parse(raw) : null;
+          return p && isFinite(p.x) && isFinite(p.y) ? { x: Number(p.x), y: Number(p.y) } : null;
+        } catch (e) {
+          return null;
+        }
+      });
+      const [menu, setMenu] = useState(null);
+      const [hiddenTab, setHiddenTab] = useState(() => petLocalGet(PET_KEYS.show, '0') !== '1' && petLocalGet(PET_KEYS.hidden, '0') === '1');
+      const [desk, setDesk] = useState(null);
+      const [deskBusy, setDeskBusy] = useState(false);
+      const [followSel, setFollowSel] = useState(() => petReadFollow());
+      const [sessionOpts, setSessionOpts] = useState([]);
+      const [sayBox, setSayBox] = useState(null);
+      const sid = usePetSessionId();
+      // 选了指定会话就只看它（+子代理），空串 = 跟随当前页面会话
+      const follow = petFollowTarget(followSel, sid);
+      const engineRef = useRef(null);
+      if (!engineRef.current) engineRef.current = createPetEngine(setUi);
+      const wrapRef = useRef(null);
+      const posRef = useRef(pos);
+      posRef.current = pos;
+      const dragRef = useRef(null);
+      const menuRef = useRef(null);
+      const clickTimerRef = useRef(null);
+      const inertiaRef = useRef(0);
+      const moodRef = useRef(null);
+
+      // 开关 / 形态 / 大小：设置页或右键菜单改了都能马上生效（同窗口用自定义事件，跨标签页用 storage）
+      useEffect(() => {
+        const sync = () => {
+          const on = featureFlags.pet !== false && petLocalGet(PET_KEYS.show, '0') === '1';
+          if (on) {
+            try { localStorage.removeItem(PET_KEYS.hidden); } catch (e) { /* ignore */ }
+          }
+          setEnabled(on);
+          setHiddenTab(!on && petLocalGet(PET_KEYS.hidden, '0') === '1');
+          setPackId(petLocalGet(PET_KEYS.pack, 'example'));
+          setSizeKey(petLocalGet(PET_KEYS.size, 'medium'));
+          setFollowSel(petReadFollow());
+        };
+        window.addEventListener('whale-toolkit-pet-change', sync);
+        window.addEventListener('storage', sync);
+        return () => {
+          window.removeEventListener('whale-toolkit-pet-change', sync);
+          window.removeEventListener('storage', sync);
+        };
+      }, []);
+
+      useEffect(() => {
+        let cancelled = false;
+        request('/pet/status').then((s) => { if (!cancelled) setModuleOn(!!(s && s.enabled)); }).catch(() => {});
+        return () => { cancelled = true; };
+      }, []);
+
+      // 右键菜单打开时查一次桌面桌宠窗口状态
+      useEffect(() => {
+        if (!menu || !enabled) return undefined;
+        let cancelled = false;
+        request('/api/pet/desktop').then((s) => { if (!cancelled) setDesk(s || null); }).catch(() => {});
+        request('/api/sessions?limit=50').then((d) => {
+          if (cancelled) return;
+          const list = d && Array.isArray(d.sessions) ? d.sessions.filter((s) => s && typeof s.id === 'string') : [];
+          setSessionOpts(list);
+        }).catch(() => {});
+        return () => { cancelled = true; };
+      }, [menu, enabled]);
+
+      const showInDsh = () => {
+        petLocalSet(PET_KEYS.hidden, '0');
+        petLocalSet(PET_KEYS.show, '1');
+        setMenu(null);
+      };
+      const hideInDsh = () => {
+        petLocalSet(PET_KEYS.hidden, '1');
+        petLocalSet(PET_KEYS.show, '0');
+        setMenu(null);
+      };
+      const openDeskWindow = async () => {
+        if (deskBusy) return;
+        setDeskBusy(true);
+        const server = (typeof location !== 'undefined' && location.origin) || '';
+        try {
+          const r = await request('/api/pet/desktop/open', { body: { sessionId: follow || '', server } });
+          setDesk(r || { running: true });
+          setMenu(null);
+        } catch (e) {
+          setDesk((d) => Object.assign({}, d || {}, { running: false, error: String((e && e.message) || e) }));
+        } finally {
+          setDeskBusy(false);
+        }
+      };
+      const closeDeskWindow = async (backToDsh) => {
+        if (deskBusy) return;
+        setDeskBusy(true);
+        try {
+          await request('/api/pet/desktop/close', { body: {} });
+          setDesk({ running: false });
+          if (backToDsh) {
+            petLocalSet(PET_KEYS.hidden, '0');
+            petLocalSet(PET_KEYS.show, '1');
+          }
+          setMenu(null);
+        } catch (e) {
+          setDesk((d) => Object.assign({}, d || {}, { error: String((e && e.message) || e) }));
+        } finally {
+          setDeskBusy(false);
+        }
+      };
+
+      useEffect(() => () => { engineRef.current.dispose(); }, []);
+
+      useEffect(() => {
+        if (!active) return undefined;
+        let cancelled = false;
+        loadPetPack(packId).catch(() => petFallbackPack()).then((next) => { if (!cancelled) setPack(next); });
+        return () => { cancelled = true; };
+      }, [active, packId]);
+
+      useEffect(() => {
+        if (!active) return undefined;
+        let cancelled = false;
+        fetch(PET_BASE + '/packs/index.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((idx) => {
+          if (cancelled || !idx || !Array.isArray(idx.packs)) return;
+          const list = idx.packs.filter((p) => p && typeof p.id === 'string').map((p) => ({ id: p.id, name: p.name || p.id }));
+          if (list.length) setPackList(list);
+        }).catch(() => {});
+        return () => { cancelled = true; };
+      }, [active]);
+
+      // 情绪数值 + 精力档（GET /api/mood，缓存 25s）：拿不到就退回默认阈值，不报错、不卡戳
+      useEffect(() => {
+        if (!active) return undefined;
+        let stopped = false;
+        const pull = (force) => {
+          petLoadMood(force).then((st) => { if (!stopped && st) moodRef.current = st; }).catch(() => {});
+        };
+        pull(true);
+        const t = setInterval(() => pull(false), PET_MOOD_TTL_MS);
+        return () => { stopped = true; clearInterval(t); };
+      }, [active]);
+
+      useEffect(() => {
+        const eng = engineRef.current;
+        if (!active || !pack) { eng.setPack(null); return undefined; }
+        eng.setPack(pack);
+        return () => { eng.setPack(null); };
+      }, [active, pack]);
+
+      // 命中区域：包里写了 hit 就直接用；没写就读 base 图的不透明像素（48 列小蒙版 → 矩形并集 → clip-path），
+      // 透明处不接收鼠标事件（点下去穿透到页面）；读不到像素（无 canvas / 图没加载）就用 body 框兜底。
+      useEffect(() => {
+        if (!active || !pack) { setHitShape(null); return undefined; }
+        setHitShape(null);
+        if (pack.hit && pack.hit.length) return undefined;
+        const baseLayer = pack.layers && pack.layers.base;
+        if (!baseLayer) return undefined;
+        const cols = 48;
+        const rows = Math.max(8, Math.min(64, Math.round(cols * (baseLayer.h / Math.max(1, baseLayer.w)))));
+        const stop = petLoadHitCells(pack, cols, rows, (res) => {
+          if (!res) return;
+          const rects = petHitRectsFromMask(res.cells, res.cols, res.rows, res.box);
+          if (rects.length) setHitShape({ pack, box: res.box, rects, clip: true });
+        });
+        return () => { try { stop(); } catch (e) { /* ignore */ } };
+      }, [active, pack]);
+
+      // 同源 SSE：跟随选中的会话（+它的子代理）；空串=跟随当前页面会话，拿不到就不连
+      // 切换会话时 effect 重建：cleanup 里 engine.reset() 先清空气泡/说话状态再重连
+      useEffect(() => {
+        if (!active || !pack || !follow) return undefined;
+        let es = null;
+        let retry = null;
+        let stopped = false;
+        engineRef.current.reset();
+        const open = () => {
+          if (stopped) return;
+          try {
+            es = new EventSource(petStreamUrl(follow));
+          } catch (e) {
+            retry = setTimeout(open, 3000);
+            return;
+          }
+          es.onmessage = (ev) => {
+            let data = null;
+            try { data = JSON.parse(ev.data); } catch (e) { return; }
+            engineRef.current.handle(data);
+          };
+          es.onerror = () => {
+            if (stopped) return;
+            if (es && es.readyState === 2) {
+              try { es.close(); } catch (e) { /* ignore */ }
+              es = null;
+              retry = setTimeout(open, 3000);
+            }
+          };
+        };
+        open();
+        return () => {
+          stopped = true;
+          if (retry) clearTimeout(retry);
+          if (es) { try { es.close(); } catch (e) { /* ignore */ } }
+          engineRef.current.reset();
+        };
+      }, [active, pack, follow]);
+
+      useEffect(() => {
+        if (!active || !pack) return undefined;
+        const t = setInterval(() => engineRef.current.tick(), 5000);
+        return () => clearInterval(t);
+      }, [active, pack]);
+
+      // 键鼠联动（只在有按下态的形态：有 pressedSrc 的左右手才跟真键盘鼠标走）
+      useEffect(() => {
+        if (!active || !pack) return undefined;
+        const hl = pack.layers && pack.layers.handLeft;
+        const hr = pack.layers && pack.layers.handRight;
+        if (!((hl && hl.pressedSrc) || (hr && hr.pressedSrc))) return undefined;
+        let anyKey = false;
+        let lbutton = false;
+        let rbutton = false;
+        const apply = () => engineRef.current.setHands(anyKey || lbutton, anyKey || rbutton);
+        const onKeyDown = (e) => { if (e && e.repeat) return; anyKey = true; apply(); };
+        const onKeyUp = () => { anyKey = false; apply(); };
+        const onMouseDown = (e) => { if (e && e.button === 0) lbutton = true; else if (e && e.button === 2) rbutton = true; apply(); };
+        const onMouseUp = (e) => { if (e && e.button === 0) lbutton = false; else if (e && e.button === 2) rbutton = false; apply(); };
+        const onBlur = () => { anyKey = false; lbutton = false; rbutton = false; apply(); };
+        window.addEventListener('keydown', onKeyDown, true);
+        window.addEventListener('keyup', onKeyUp, true);
+        window.addEventListener('mousedown', onMouseDown, true);
+        window.addEventListener('mouseup', onMouseUp, true);
+        window.addEventListener('blur', onBlur);
+        return () => {
+          window.removeEventListener('keydown', onKeyDown, true);
+          window.removeEventListener('keyup', onKeyUp, true);
+          window.removeEventListener('mousedown', onMouseDown, true);
+          window.removeEventListener('mouseup', onMouseUp, true);
+          window.removeEventListener('blur', onBlur);
+          engineRef.current.setHands(false, false);
+        };
+      }, [active, pack]);
+
+      useEffect(() => {
+        if (!menu) return undefined;
+        const close = (e) => {
+          if (menuRef.current && e && e.target && menuRef.current.contains(e.target)) return;
+          setMenu(null);
+        };
+        window.addEventListener('mousedown', close, true);
+        return () => window.removeEventListener('mousedown', close, true);
+      }, [menu]);
+
+      // 拆掉时清掉单击计时和拖拽惯性
+      useEffect(() => () => {
+        if (clickTimerRef.current) { clearTimeout(clickTimerRef.current); clickTimerRef.current = null; }
+        if (inertiaRef.current) {
+          try { if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(inertiaRef.current); } catch (e) { /* ignore */ }
+          clearTimeout(inertiaRef.current);
+          inertiaRef.current = 0;
+        }
+      }, []);
+
+      // 3D 跟随鼠标：轻微 rotateX/rotateY（拖拽时不抖）
+      useEffect(() => {
+        if (!active) return undefined;
+        let raf = 0;
+        let last = null;
+        const applyTilt = () => {
+          raf = 0;
+          const el = wrapRef.current;
+          if (!el || !last) return;
+          const r = el.getBoundingClientRect();
+          if (!r.width || !r.height) return;
+          const nx = Math.max(-1, Math.min(1, (last.clientX - (r.left + r.width / 2)) / ((window.innerWidth || 1280) / 2)));
+          const ny = Math.max(-1, Math.min(1, (last.clientY - (r.top + r.height / 2)) / ((window.innerHeight || 800) / 2)));
+          el.style.setProperty('--pet-ry', (nx * 6).toFixed(2) + 'deg');
+          el.style.setProperty('--pet-rx', (-ny * 4).toFixed(2) + 'deg');
+        };
+        const onMove = (e) => {
+          if (dragRef.current) return;
+          last = e;
+          if (typeof window.requestAnimationFrame === 'function') {
+            if (!raf) raf = window.requestAnimationFrame(applyTilt);
+          } else {
+            applyTilt();
+          }
+        };
+        const reset = () => {
+          const el = wrapRef.current;
+          if (!el) return;
+          el.style.setProperty('--pet-rx', '0deg');
+          el.style.setProperty('--pet-ry', '0deg');
+        };
+        window.addEventListener('pointermove', onMove, { passive: true });
+        window.addEventListener('blur', reset);
+        return () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('blur', reset);
+          if (raf && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(raf);
+        };
+      }, [active]);
+
+      // 待机小动作：4.5–9 秒随机闪一下别的表情（只有多表情的包才动；静态立绘包内部自动 no-op）
+      useEffect(() => {
+        if (!active || !pack) return undefined;
+        const keys = Object.keys((pack && pack.expressions) || {});
+        if (keys.length < 2) return undefined;
+        let stopped = false;
+        let t = null;
+        const schedule = () => {
+          t = setTimeout(() => {
+            t = null;
+            if (stopped) return;
+            try {
+              if (typeof document === 'undefined' || !document.hidden) engineRef.current.fidget();
+            } catch (e) { /* ignore */ }
+            schedule();
+          }, 4500 + Math.floor(Math.random() * 4500));
+        };
+        schedule();
+        return () => {
+          stopped = true;
+          if (t) clearTimeout(t);
+        };
+      }, [active, pack]);
+
+      if (!moduleOn) return null;
+      if (!enabled || !pack) {
+        // 从桌宠右键菜单点「隐藏」后留一个角标把桌宠叫回来（设置页的桌宠开关也能重新打开）
+        if (enabled || !hiddenTab) return null;
+        const restore = h('button', { className: 'dsh-gz-pet-restore', onClick: showInDsh, title: '把桌宠叫回来' }, '显示桌宠');
+        try {
+          if (typeof document !== 'undefined') {
+            const rd = require('react-dom');
+            if (rd && typeof rd.createPortal === 'function') return rd.createPortal(restore, document.body);
+          }
+        } catch (e) { /* 退回原地渲染 */ }
+        return restore;
+      }
+
+      const cv = pack.canvas;
+      const metrics = petStageMetrics(pack, sizeKey);
+      const width = metrics.width;
+      const scale = metrics.scale;
+      const height = metrics.height;
+      const wrapStyle = pos ? { left: pos.x + 'px', top: pos.y + 'px' } : { right: '18px', bottom: '18px' };
+      const base = petLayerView(pack, 'base', false);
+      const face = petExprLayer(pack, ui.expr);
+      const handL = petLayerView(pack, 'handLeft', ui.leftDown);
+      const handR = petLayerView(pack, 'handRight', ui.rightDown);
+      const deskLayer = petLayerView(pack, 'desk', false);
+      const b = pack.bubble;
+      const sp = pack.speech;
+      const viewportW = (typeof window !== 'undefined' && window.innerWidth) || 1280;
+      const viewportH = (typeof window !== 'undefined' && window.innerHeight) || 800;
+      const tm = petTextMetrics(pack, scale, { screenW: viewportW, screenH: viewportH, bubbleText: ui.bubbleText, speechText: ui.speechText });
+      const wrapLeftPx = pos ? pos.x : (viewportW - 18 - width);
+      const wrapTopPx = pos ? pos.y : (viewportH - 18 - height);
+      const clampLeftPx = (l, w) => Math.max(8, Math.min(wrapLeftPx + l, Math.max(8, viewportW - 8 - w))) - wrapLeftPx;
+      const bubbleLeftPx = clampLeftPx(tm.bubble.left, tm.bubble.width);
+      const speechLeftPx = clampLeftPx(tm.speech.left, tm.speech.width);
+      const bubbleTailLeft = Math.max(8, Math.min(tm.bubble.tailX + (bubbleLeftPx - tm.bubble.left), Math.max(8, tm.bubble.width - tm.bubble.tailW - 8)));
+      const availTopPx = Math.max(80, wrapTopPx + tm.stageH - tm.bubble.bottom - 8);
+      const bubbleMaxHPx = Math.max(70, Math.min(tm.bubble.maxH, availTopPx));
+      const speechMaxHPx = Math.max(70, Math.min(tm.speech.maxH, availTopPx));
+      // 角色层按真实 CSS 像素摆（不再用 transform: scale 缩小大图）：配 2x 缩小版 sprites 更清晰
+      const layerStyle = (layer) => ({ left: (layer.x * scale) + 'px', top: (layer.y * scale) + 'px', width: (layer.w * scale) + 'px', height: (layer.h * scale) + 'px', objectFit: 'contain', objectPosition: 'center bottom' });
+      // 点击/拖拽命中：贴合角色轮廓的矩形（包里写了 hit 用它；否则 base 透明像素算出来的 clip-path；兜底 body 框）
+      const hit = hitShape && hitShape.pack === pack ? hitShape : petHitInit(pack);
+      const hitStyle = { left: hit.box.x * scale + 'px', top: hit.box.y * scale + 'px', width: hit.box.w * scale + 'px', height: hit.box.h * scale + 'px' };
+      if (hit.clip) {
+        const hitClip = petHitPath(hit.rects, hit.box, scale);
+        if (hitClip) { hitStyle.clipPath = hitClip; hitStyle.WebkitClipPath = hitClip; }
+      }
+      const mood = ui.speechOn ? 'talk' : (ui.bubbleOn ? (ui.bubbleKind === 'tool' ? 'tool' : 'think') : (ui.sleeping ? 'sleep' : 'idle'));
+      // 同一时间只显示一个气泡：说话泡优先，思考泡让位；两个都锚在本体头顶上方
+      const showSpeech = !!ui.speechOn;
+      const showBubble = !showSpeech && !!ui.bubbleOn;
+      // 双击弹出来的小输入框：挂在 wrap 里（hit div 之外，不受 clip-path 影响），pointer-events:auto 单独打开
+      const sayEl = sayBox
+        ? (() => {
+            const sayW = 248;
+            const sayLeft = clampLeftPx(tm.speech.left, sayW);
+            const ph = petReactionPool(pack, 'double').lines[0] || '想跟我说什么？';
+            return h(
+              'div',
+              { className: 'dsh-gz-pet-say', style: { left: sayLeft + 'px', bottom: tm.speech.bottom + 'px', width: sayW + 'px' } },
+              h(
+                'form',
+                { className: 'dsh-gz-pet-say-row', onSubmit: (ev) => { ev.preventDefault(); submitSay(); } },
+                h('input', {
+                  className: 'dsh-gz-pet-say-input',
+                  type: 'text',
+                  value: sayBox.text || '',
+                  placeholder: ph,
+                  maxLength: 2000,
+                  disabled: !!sayBox.busy,
+                  autoFocus: true,
+                  spellCheck: false,
+                  'aria-label': '发一句话给当前会话',
+                  onChange: (ev) => {
+                    const v = ev && ev.target ? ev.target.value : '';
+                    setSayBox((cur) => (cur ? { text: v, busy: cur.busy, err: '' } : cur));
+                  },
+                  onKeyDown: (ev) => {
+                    if (ev && ev.key === 'Escape') {
+                      ev.preventDefault();
+                      if (ev.stopPropagation) ev.stopPropagation();
+                      closeSay();
+                    }
+                  },
+                }),
+                h('button', { type: 'submit', disabled: !!sayBox.busy }, sayBox.busy ? '发送中…' : '发送'),
+              ),
+              sayBox.err ? h('div', { className: 'dsh-gz-pet-say-err' }, sayBox.err) : null,
+            );
+          })()
+        : null;
+
+      const stopInertia = () => {
+        if (!inertiaRef.current) return;
+        const id = inertiaRef.current;
+        inertiaRef.current = 0;
+        try { if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id); } catch (e) { /* ignore */ }
+        clearTimeout(id);
+      };
+      const savePos = () => {
+        if (!posRef.current) return;
+        try { localStorage.setItem(PET_KEYS.pos, JSON.stringify(posRef.current)); } catch (err) { /* ignore */ }
+      };
+      const setSwing = (deg) => {
+        const el = wrapRef.current;
+        if (el) el.style.setProperty('--pet-swing', deg.toFixed(2) + 'deg');
+      };
+      const moveTo = (x, y) => {
+        const el = wrapRef.current;
+        if (!el) return;
+        const w = el.offsetWidth;
+        const h = el.offsetHeight;
+        const nx = Math.max(0, Math.min((window.innerWidth || 1280) - w, x));
+        const ny = Math.max(0, Math.min((window.innerHeight || 800) - h, y));
+        const next = { x: Math.round(nx), y: Math.round(ny) };
+        posRef.current = next;
+        setPos(next);
+      };
+      // 命中点 → 部位（画布坐标；body 框纵向三段 + 右侧 25% 尾巴）
+      const regionAt = (clientX, clientY) => {
+        const el = wrapRef.current;
+        if (!el || !pack) return 'other';
+        let rect;
+        try { rect = el.getBoundingClientRect(); } catch (err) { return 'other'; }
+        const s = scale > 0 ? scale : 1;
+        return petRegionOf(pack, (clientX - rect.left) / s, (clientY - rect.top) / s);
+      };
+      const currentStreak = () => {
+        try {
+          const info = engineRef.current && typeof engineRef.current.reactInfo === 'function' ? engineRef.current.reactInfo() : null;
+          return info && info.streak ? info.streak : 0;
+        } catch (err) { return 0; }
+      };
+      // 互动记进 mood（后端按 owner|action 30 秒防刷）：fire-and-forget，接口不通也不影响桌宠
+      const reportInteract = (action, streak, region) => {
+        try {
+          const body = petInteractBody(action, streak, region, follow || '');
+          petApiFetch('/api/pet/interact', { method: 'POST', body }).catch(() => {});
+        } catch (err) { /* ignore */ }
+      };
+      const openSay = () => setSayBox((cur) => (cur ? cur : { text: '', busy: false, err: '' }));
+      const closeSay = () => setSayBox(null);
+      const submitSay = () => {
+        const box = sayBox;
+        if (!box || box.busy) return;
+        const text = String(box.text || '').trim();
+        if (!text) { setSayBox({ text: box.text || '', busy: false, err: '先写点什么再发。' }); return; }
+        setSayBox({ text: box.text, busy: true, err: '' });
+        petApiFetch('/api/pet/say', { method: 'POST', body: petSayBody(text, follow || '') }).then((out) => {
+          if (out && out.ok === false) throw new Error(out.error || '没发出去');
+          setSayBox(null);
+          try { engineRef.current.sayPool('sayWait', 2800); } catch (err) { /* ignore */ }
+        }).catch((err) => {
+          setSayBox((cur) => ({ text: cur ? cur.text : box.text, busy: false, err: '没发出去：' + String((err && err.message) || err) }));
+        });
+      };
+      const onHitPointerDown = (e) => {
+        if (e.button !== 0) return;
+        const el = wrapRef.current;
+        if (!el) return;
+        stopInertia();
+        const rect = el.getBoundingClientRect();
+        dragRef.current = {
+          dx: e.clientX - rect.left, dy: e.clientY - rect.top,
+          startX: e.clientX, startY: e.clientY, lastX: e.clientX, lastY: e.clientY,
+          lastT: Date.now(), vx: 0, vy: 0, moved: false,
+          region: regionAt(e.clientX, e.clientY),
+        };
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+        setPressing(true);
+        setMenu(null);
+        e.preventDefault();
+      };
+      const onHitPointerMove = (e) => {
+        const d = dragRef.current;
+        if (!d) return;
+        const el = wrapRef.current;
+        if (!el) return;
+        if (!d.moved && (Math.abs(e.clientX - d.startX) > 4 || Math.abs(e.clientY - d.startY) > 4)) {
+          d.moved = true;
+          setPressing(false);
+        }
+        const now = Date.now();
+        const dt = Math.max(1, now - d.lastT);
+        d.vx = (e.clientX - d.lastX) / dt;
+        d.vy = (e.clientY - d.lastY) / dt;
+        d.lastX = e.clientX; d.lastY = e.clientY; d.lastT = now;
+        if (!d.moved) return;
+        moveTo(e.clientX - d.dx, e.clientY - d.dy);
+        setSwing(Math.max(-9, Math.min(9, d.vx * 22)));
+      };
+      const endDrag = (e, cancelled) => {
+        const d = dragRef.current;
+        if (!d) return;
+        dragRef.current = null;
+        setPressing(false);
+        try { e.currentTarget.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+        if (cancelled) { savePos(); setSwing(0); return; }
+        if (!d.moved) {
+          // 单击等 230ms：期间来第二下就是双击（跳一下 + 打开输入框发一句话），否则算被戳一下
+          setSwing(0);
+          if (clickTimerRef.current) {
+            clearTimeout(clickTimerRef.current);
+            clickTimerRef.current = null;
+            try { engineRef.current.jump(); } catch (err) { /* ignore */ }
+            openSay();
+            reportInteract('double', currentStreak(), d.region);
+          } else {
+            clickTimerRef.current = setTimeout(() => {
+              clickTimerRef.current = null;
+              let acted = false;
+              try { acted = engineRef.current.poke({ region: d.region, mood: moodRef.current }); } catch (err) { /* ignore */ }
+              // 只有真起了反应（不是冷却里只弹动作的那下）才记一次互动，带总连击数
+              if (acted) {
+                let info = null;
+                try { info = engineRef.current.reactInfo ? engineRef.current.reactInfo() : null; } catch (err) { info = null; }
+                reportInteract('poke', info && info.streak ? info.streak : 1, d.region);
+              }
+              petLoadMood(false).then((st) => { if (st) moodRef.current = st; }).catch(() => {});
+            }, 230);
+          }
+          return;
+        }
+        // 拖动松手：记一次 drag + 闪一下被拎起来的表情
+        reportInteract('drag', currentStreak(), d.region);
+        try { engineRef.current.drag(); } catch (err) { /* ignore */ }
+        const el = wrapRef.current;
+        const stale = Date.now() - d.lastT > 120;
+        let vx = stale ? 0 : d.vx;
+        let vy = stale ? 0 : d.vy;
+        if (!el || (Math.abs(vx) + Math.abs(vy) < 0.08)) { setSwing(0); savePos(); return; }
+        // 惯性按真实帧间隔积分：vx/vy 是 px/ms，衰减按 60Hz 的 0.9/帧 折算，
+        // 120Hz / 低帧率下拖拽甩出的距离和停下时间才和 60Hz 一致（原来固定 ×16ms 会帧率越快滑得越远）。
+        let lastFrameTs = 0;
+        const step = (ts) => {
+          inertiaRef.current = 0;
+          const dt = Number.isFinite(ts) && lastFrameTs ? Math.min(50, Math.max(1, ts - lastFrameTs)) : 16;
+          lastFrameTs = Number.isFinite(ts) ? ts : 0;
+          const decay = Math.pow(0.9, dt / 16);
+          vx *= decay; vy *= decay;
+          if (Math.abs(vx) + Math.abs(vy) < 0.05 || !wrapRef.current) { setSwing(0); savePos(); return; }
+          const cur = posRef.current || { x: 0, y: 0 };
+          moveTo(cur.x + vx * dt, cur.y + vy * dt);
+          setSwing(Math.max(-9, Math.min(9, vx * 22)));
+          if (typeof window.requestAnimationFrame === 'function') inertiaRef.current = window.requestAnimationFrame(step);
+          else inertiaRef.current = setTimeout(() => step(0), 16);
+        };
+        if (typeof window.requestAnimationFrame === 'function') inertiaRef.current = window.requestAnimationFrame(step);
+        else inertiaRef.current = setTimeout(() => step(0), 16);
+      };
+      const onHitPointerUp = (e) => endDrag(e, false);
+      const onHitPointerCancel = (e) => endDrag(e, true);
+      const onHitContextMenu = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const mw = 236;
+        const mh = Math.max(140, ((typeof window !== 'undefined' && window.innerHeight) || 800) - 8);
+        setMenu({ x: Math.max(4, Math.min(e.clientX, window.innerWidth - mw - 4)), y: Math.max(4, Math.min(e.clientY, window.innerHeight - mh - 4)) });
+      };
+
+      const overlay = h(
+        'div',
+        { className: 'dsh-gz-pet' + (hover ? ' is-hover' : '') + (pressing ? ' is-pressing' : ''), 'data-mood': mood, ref: wrapRef, style: { width: width + 'px', height: height + 'px', ...wrapStyle } },
+        enabled && !follow ? h('div', { className: 'dsh-gz-pet-hint' }, '未定位到当前会话') : null,
+        h(
+          'div',
+          { className: 'dsh-gz-pet-stage', style: { width: (cv.w * scale) + 'px', height: (cv.h * scale) + 'px' } },
+          h('div', { className: 'dsh-gz-pet-shadow', key: 'shadow' }),
+          deskLayer ? h('img', { key: 'desk', className: 'dsh-gz-pet-layer dsh-gz-pet-desk', src: petAssetUrl(pack, deskLayer.src), style: layerStyle(deskLayer), draggable: false, alt: '' }) : null,
+          h(
+            'div',
+            { className: 'dsh-gz-pet-char', key: 'char' },
+            h(
+              'div',
+              { className: 'dsh-gz-pet-sway', key: 'sway' },
+              h(
+                'div',
+                { className: 'dsh-gz-pet-body', key: 'body' },
+                h(
+                  'div',
+                  { className: 'dsh-gz-pet-fx' + (ui.action ? ' dsh-gz-pet-fx-' + ui.action : ''), key: 'fx' + (ui.actionSeq || 0) },
+                  base ? h('img', { key: 'base', className: 'dsh-gz-pet-layer', src: petAssetUrl(pack, base.src), style: layerStyle(base), draggable: false, alt: '' }) : null,
+                  face ? h('img', { key: 'face-' + (ui.expr || 'none'), className: 'dsh-gz-pet-layer dsh-gz-pet-face', src: petAssetUrl(pack, face.src), style: layerStyle(face), draggable: false, alt: '' }) : null,
+                  handL ? h('img', { key: 'handL', className: 'dsh-gz-pet-layer', src: petAssetUrl(pack, handL.src), style: layerStyle(handL), draggable: false, alt: '' }) : null,
+                  handR ? h('img', { key: 'handR', className: 'dsh-gz-pet-layer', src: petAssetUrl(pack, handR.src), style: layerStyle(handR), draggable: false, alt: '' }) : null,
+                ),
+              ),
+            ),
+          ),
+          h(
+            'div',
+            {
+              className: 'dsh-gz-pet-bubble' + (showBubble ? ' show' : ''),
+              style: {
+                left: bubbleLeftPx + 'px', bottom: tm.bubble.bottom + 'px', width: tm.bubble.width + 'px', maxHeight: bubbleMaxHPx + 'px',
+                background: b.background, borderColor: b.borderColor, borderWidth: tm.bubble.borderWidth + 'px',
+                borderRadius: tm.bubble.radius + 'px', padding: tm.bubble.padding, boxShadow: b.shadow,
+              },
+            },
+            h(
+              'div',
+              { className: 'dsh-gz-pet-bubble-head', style: { color: b.titleColor, fontSize: tm.bubble.titleSize + 'px' } },
+              h('span', { key: 'title' }, ui.bubbleTitle || '思考中'),
+              h('span', { key: 'dots', className: 'dsh-gz-pet-dots' }, h('i', { key: 1 }, '.'), h('i', { key: 2 }, '.'), h('i', { key: 3 }, '.')),
+            ),
+            h('div', { className: 'dsh-gz-pet-bubble-text', style: { color: b.textColor, fontSize: tm.bubble.fontSize + 'px', lineHeight: String(b.lineHeight) } }, ui.bubbleText),
+            h(
+              'svg',
+              { className: 'dsh-gz-pet-tail', viewBox: '0 0 60 46', preserveAspectRatio: 'none', style: { left: bubbleTailLeft + 'px', width: tm.bubble.tailW + 'px', height: tm.bubble.tailH + 'px' } },
+              h('path', { d: 'M2 0 L30 44 L58 0 Z', fill: b.tail.fill }),
+              h('path', { d: 'M2 0 L30 44 L58 0', fill: 'none', stroke: b.tail.stroke, strokeWidth: tm.bubble.tailStroke, strokeLinejoin: 'round' }),
+            ),
+          ),
+          h(
+            'div',
+            {
+              className: 'dsh-gz-pet-speech' + (showSpeech ? ' show' : ''),
+              style: {
+                left: speechLeftPx + 'px', bottom: tm.speech.bottom + 'px', width: tm.speech.width + 'px', maxHeight: speechMaxHPx + 'px',
+                background: sp.background, borderColor: sp.borderColor, borderWidth: tm.speech.borderWidth + 'px',
+                borderRadius: tm.speech.radius + 'px', padding: tm.speech.padding, color: sp.textColor,
+                fontSize: tm.speech.fontSize + 'px', lineHeight: String(sp.lineHeight), boxShadow: sp.shadow,
+              },
+            },
+            ui.speechText,
+          ),
+        ),
+        h('div', {
+          className: 'dsh-gz-pet-hit',
+          style: hitStyle,
+          onPointerDown: onHitPointerDown,
+          onPointerMove: onHitPointerMove,
+          onPointerUp: onHitPointerUp,
+          onPointerCancel: onHitPointerCancel,
+          onPointerEnter: () => { setHover(true); try { engineRef.current.fidget(); } catch (err) { /* ignore */ } },
+          onPointerLeave: () => setHover(false),
+          onContextMenu: onHitContextMenu,
+        }),
+        sayEl,
+      );
+
+      const menuEl = menu
+        ? h(
+            'div',
+            {
+              className: 'dsh-gz-pet-menu',
+              ref: menuRef,
+              style: { left: menu.x + 'px', top: menu.y + 'px' },
+              onContextMenu: (e) => e.preventDefault(),
+            },
+            h('div', { className: 'dsh-gz-pet-menu-title' }, '形态 / 皮肤'),
+            h('div', { className: 'dsh-gz-pet-menu-row' }, packList.map((p) => h('button', {
+              key: p.id,
+              className: packId === p.id ? 'on' : '',
+              onClick: () => { petLocalSet(PET_KEYS.pack, p.id); setMenu(null); },
+            }, p.name))),
+            h('div', { className: 'dsh-gz-pet-menu-title' }, '大小'),
+            h('div', { className: 'dsh-gz-pet-menu-row' }, [['small', '小'], ['medium', '中'], ['large', '大']].map((pair) => h('button', {
+              key: pair[0],
+              className: sizeKey === pair[0] ? 'on' : '',
+              onClick: () => { petLocalSet(PET_KEYS.size, pair[0]); setMenu(null); },
+            }, pair[1]))),
+            h('div', { className: 'dsh-gz-pet-menu-title' }, '显示会话'),
+            h('div', { className: 'dsh-gz-pet-menu-row' },
+              h('button', { key: 'follow-cur', className: followSel ? '' : 'on', onClick: () => { petWriteFollow(''); setMenu(null); } }, '跟随当前'),
+              sessionOpts.slice(0, 8).map((s) => h('button', {
+                key: 'follow-' + s.id,
+                className: followSel === s.id ? 'on' : '',
+                title: petSessionLabel(s),
+                onClick: () => { petWriteFollow(s.id); setMenu(null); },
+              }, petSessionTitle(s))),
+            ),
+            h('div', { className: 'dsh-gz-pet-menu-title' }, '显示（DSH 页面里）'),
+            h('div', { className: 'dsh-gz-pet-menu-row' },
+              h('button', { key: 'show-dsh', className: 'on', onClick: showInDsh }, '在 DSH 里显示'),
+              h('button', { key: 'hide-dsh', onClick: hideInDsh }, '隐藏桌宠'),
+            ),
+            h('div', { className: 'dsh-gz-pet-menu-title' }, '桌面桌宠（独立窗口）'),
+            h('div', { className: 'dsh-gz-pet-menu-status' + (desk && desk.error ? ' bad' : '') }, desk && desk.error ? ('操作失败：' + desk.error) : (desk && desk.running ? ('窗口开着' + (desk.pid ? ' · PID ' + desk.pid : '')) : '窗口没开')),
+            h('div', { className: 'dsh-gz-pet-menu-row' },
+              h('button', { key: 'desk-open', disabled: deskBusy, onClick: openDeskWindow }, '打开窗口'),
+              h('button', { key: 'desk-close', disabled: deskBusy || !(desk && desk.running), onClick: () => closeDeskWindow(false) }, '关闭窗口'),
+              h('button', { key: 'desk-back', disabled: deskBusy, onClick: () => closeDeskWindow(true) }, '回到 DSH 里显示'),
+            ),
+          )
+        : null;
+
+      const content = h(React.Fragment, null, overlay, menuEl);
+      try {
+        if (typeof document !== 'undefined') {
+          const rd = require('react-dom');
+          if (rd && typeof rd.createPortal === 'function') return rd.createPortal(content, document.body);
+        }
+      } catch (e) {
+        /* 退回原地渲染 */
+      }
+      return content;
     }
 
     function apply(ctx) {
@@ -2584,6 +4989,22 @@ window.__ModuleLoader__.load({
         get sidebarRight() { return lookup('sidebarRight'); },
         get uiWorkspace() { return lookup('uiWorkspace'); },
       };
+      // 并行会话窗口的功能开关：页面加载时读一次 /api/status；只在真实浏览器里读（测试环境没有 window 就跳过）
+      try {
+        if (typeof window !== 'undefined' && typeof fetch === 'function') {
+          request('/api/status')
+            .then((data) => {
+              const mods = (data && data.modules) || [];
+              const p = mods.find((m) => m.id === 'parallel');
+              if (p) featureFlags.parallel = p.state === 'started';
+              const pet = mods.find((m) => m.id === 'pet');
+              if (pet) featureFlags.pet = pet.state === 'started';
+            })
+            .catch(() => {});
+        }
+      } catch (e) {
+        /* 读不到就保持默认（显示入口） */
+      }
       const mount = (name, options, component) => {
         try {
           slots.inject(name, () => slots.register(options, component));
@@ -2594,8 +5015,55 @@ window.__ModuleLoader__.load({
       mount('settings.section', { name: 'settings.section', id: 'guizhou', order: 52, label: () => '鲸鱼工具箱' }, () => h(Panel));
       mount('plugins.bundle.config', { name: 'plugins.bundle.config', key: 'dsh-whale-toolkit' }, () => h(Panel));
       mount('conversation.session.header.actions', { name: 'conversation.session.header.actions', id: 'guizhou-persona', order: 41 }, (p) => h(HeaderActions, { sessionId: p && p.sessionId, gzParallel }));
+      // 桌宠悬浮层：挂在 shell.overlay（root 作用域）；开关/形态/大小都在设置页「桌宠」或桌宠右键菜单里
+      mount('shell.overlay', { name: 'shell.overlay', id: 'whale-toolkit-pet', order: 900 }, () => h(PetOverlay));
     }
 
-    return { inject, apply, __parallel: PARALLEL_TEST_API };
+    return {
+      inject,
+      apply,
+      __parallel: PARALLEL_TEST_API,
+      __pet: {
+        normalizePack: petNormPack,
+        eventExpr: petEventExpr,
+        exprLayer: petExprLayer,
+        layerView: petLayerView,
+        createEngine: createPetEngine,
+        stageMetrics: petStageMetrics,
+        textMetrics: petTextMetrics,
+        hitDeclared: petHitDeclared,
+        rectsBox: petRectsBox,
+        hitRectsFromMask: petHitRectsFromMask,
+        hitPath: petHitPath,
+        hitTest: petHitTest,
+        hitInit: petHitInit,
+        reactLines: PET_REACT_LINES,
+        normReactions: petNormReactions,
+        reactExpr: petReactionExpr,
+        reactPool: petReactionPool,
+        reactStep: petReactStep,
+        reactThresholds: petReactThresholds,
+        reactRules: PET_REACT_RULES,
+        reactDefaults: PET_REACT_DEFAULT_LINES,
+        reactDefaultExpr: PET_REACT_DEFAULT_EXPR,
+        moodView: petMoodView,
+        moodFromPayload: petMoodFromPayload,
+        regionOf: petRegionOf,
+        regionWire: petRegionWire,
+        regionPoolKey: petRegionPoolKey,
+        interactBody: petInteractBody,
+        sayBody: petSayBody,
+        apiBase: PET_API_BASE,
+        moodTtl: PET_MOOD_TTL_MS,
+        followTarget: petFollowTarget,
+        streamUrl: petStreamUrl,
+        readFollow: petReadFollow,
+        writeFollow: petWriteFollow,
+        sessionTitle: petSessionTitle,
+        sessionLabel: petSessionLabel,
+        keys: PET_KEYS,
+        sizes: PET_SIZES,
+      },
+    };
   },
 });

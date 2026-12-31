@@ -120,8 +120,8 @@ function normalizeValue(value, entry) {
   }
 }
 
-const CONFIG_SECTIONS = ['persona', 'recall', 'memory', 'retrieval', 'mood', 'autoMemory', 'embeddings', 'llm', 'selfUpdate', 'backup', 'tools', 'privacy', 'modules', 'settingsUi'];
-const NESTED_OBJECTS = ['persona.names', 'recall.ruler', 'memory.sessionSwitch', 'mood.behavior'];
+const CONFIG_SECTIONS = ['persona', 'recall', 'memory', 'retrieval', 'mood', 'autoMemory', 'embeddings', 'llm', 'selfUpdate', 'backup', 'tools', 'privacy', 'modules', 'settingsUi', 'pet'];
+const NESTED_OBJECTS = ['persona.names', 'recall.ruler', 'memory.sessionSwitch', 'mood.behavior', 'mood.auto'];
 
 export function normalizeConfig(config) {
   const defaults = cloneDefaults();

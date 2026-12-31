@@ -1,5 +1,5 @@
 /** 工具组（由 definitions.js 的 createToolDefinitions 用 helper 对象装配）。 */
-import { fmtTime } from '../../util/text.js';
+import { fmtTime, truncate } from '../../util/text.js';
 import { formatNowLine } from '../../services/recall.js';
 import { EMOTION_IDS, CUES, ENERGY_LEVELS } from '../../services/mood.js';
 
@@ -8,15 +8,47 @@ export function buildSystemTools(h) {
   return [
     defineTool(
       'guizhou_traces',
-      '看最近的召回轨迹：每次注入了什么片段、模型回答里是否像是用上了（启发式）。',
-      { limit: { type: 'integer', description: '返回条数（1–50，默认 10）' } },
+      '看最近的召回轨迹：每次注入了什么片段、模型回答里是否像是用上了（启发式）。this_turn=true 看「这一轮想起了什么」（记忆真实化自动回溯：query、命中几条、引了哪句、是否没命中/未取证）。',
+      {
+        limit: { type: 'integer', description: '返回条数（1–50，默认 10）' },
+        this_turn: { type: 'boolean', description: 'true = 只看这一轮自动想起了什么（回溯查证记录）' },
+      },
       [],
       (args, exec) => {
         const traces = svc('traces');
         if (!traces) return 'traces 服务未启用。';
+        if (args.this_turn === true) {
+          const sid = sidOf(exec);
+          if (!sid) return '拿不到当前会话，看不了这一轮想起了什么。';
+          const row = traces.latest?.({ sessionId: sid, kind: 'truth' });
+          if (!row) return '这一轮没有自动回溯记录（消息里没有回溯词，或者记忆真实化关着）。';
+          const label =
+            { hit: '命中', partial: '只沾边（没查到所问的那一项）', miss: '没命中（没有找到相关记录）', unverified: '未取证（回答提了旧事，但本轮回溯没有命中）' }[row.status] || row.status;
+          const lines = [`这一轮想起了什么（${label}）`, `query：${truncate(row.query, 120)}`];
+          if (row.items.length) {
+            lines.push(`命中 ${row.items.length} 条：`);
+            row.items.forEach((it, i) => {
+              lines.push(`[${i + 1}] [${it.source || '记忆'}] ${it.date || '日期未知'}${it.id ? ` · ${it.id}` : ''} · ${truncate(it.text || '', 160)}`);
+            });
+          } else {
+            lines.push('命中 0 条：没有找到相关记录。');
+          }
+          if (Array.isArray(row.sentences) && row.sentences.length) {
+            const bad = row.sentences.filter((s) => !s.supported);
+            lines.push(`逐句后验：支持 ${row.sentences.length - bad.length} 句，无出处 ${bad.length} 句`);
+            const shown = row.sentences.length <= 10 ? row.sentences : bad;
+            for (const s of shown) lines.push(`- ${s.supported ? '支持' : '无出处'}：「${truncate(s.text, 80)}」`);
+          }
+          return lines.join('\n');
+        }
         const rows = traces.list(ownerOf(exec), Number(args.limit) || 10);
         if (!rows.length) return '还没有召回轨迹。';
-        return rows.map((t) => `- #${t.id} ${fmtTime(t.createdAt)} · ${t.status} · 会话 ${t.sessionId || '—'} · query：「${truncate(t.query, 60)}」· ${t.items.length} 段`).join('\n');
+        return rows
+          .map((t) => {
+            const tag = t.kind === 'truth' ? `回溯/${t.status}` : t.status;
+            return `- #${t.id} ${fmtTime(t.createdAt)} · ${tag} · 会话 ${t.sessionId || '—'} · query：「${truncate(t.query, 60)}」· ${t.items.length} 段`;
+          })
+          .join('\n');
       },
     ),
 

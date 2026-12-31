@@ -12,9 +12,15 @@ test('owner: 通道 + 外部 ID → owner，ownerMap 可并号', () => {
   const other = resolveOwner({ id: 'onebot-private-20002-x', header: {} }, cfg);
   assert.equal(other.ownerId, 'qq-private-20002');
   assert.equal(other.kind, 'qq');
+  // 群聊默认并入主 owner（ownerId）；ownerMap 可把某个群映射到独立 owner 隔离
   const group = resolveOwner({ id: 'onebot-group-30001-mw4', header: {} }, cfg);
-  assert.equal(group.ownerId, 'qq-group-30001');
+  assert.equal(group.ownerId, 'local');
   assert.equal(group.kind, 'qq-group');
+  const isolated = resolveOwner(
+    { id: 'onebot-group-30001-mw4', header: {} },
+    { ownerId: 'local', ownerMap: { 'qq-group:30001': 'qq-group-30001' } },
+  );
+  assert.equal(isolated.ownerId, 'qq-group-30001');
 });
 
 test('session: 事件接入、幂等、turn 摘要、待办、读回', () => {

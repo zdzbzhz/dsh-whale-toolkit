@@ -3,8 +3,8 @@
  *
  * 两种模式：
  *  - instruct（默认）：生成「给 Lead 的操作指令」+ 角色 prompt，由 Lead 用 subagent 工具手动派；
- *  - auto：宿主有 ctx.subagents 服务、当前调用方是子代理树根（Lead）且提供方可用时，直接
- *    startActivation 派一个子代理（delivery=parent，maxDepth=1 不嵌套）；任何一步不可用
+ *  - auto：宿主有 ctx.subagents 服务、当前调用方是 live agent、提供方可用且没到宿主深度上限时，直接
+ *    startActivation 派一个子代理（delivery=parent，maxDepth=当前深度+1）；任何一步不可用
  *    都返回原因并降级为指令模式，不抛错、不崩。
  * Team 模式开不开都不影响本模块：任务板是鲸鱼工具箱自己的（guizhou_orch_* 工具），不依赖 team_task_*。
  *
@@ -196,8 +196,8 @@ export function teamStatusOf(agentTeams, agent) {
       available: true,
       enabled,
       text: enabled
-        ? '已开启（team_task_* 可用；本编排仍用自己的任务板，不自动同步）'
-        : '未开启（team_task_* 不可用；本编排用自己的任务板，照常可用；自动派发走 subagents 服务，不依赖 Team 模式）',
+        ? '已开启（team_task_* 可用；编排任务板会镜像到 Team 任务：guizhou_orch_* 调用时自动同步，Team 侧完成只作提醒、不改编排状态）'
+        : '未开启（team_task_* 不可用；本编排用自己的任务板，照常可用；Team 镜像跳过，自动派发走 subagents 服务，不依赖 Team 模式）',
     };
   } catch {
     return { available: true, enabled: false, text: '查不到当前会话的选择（按未开启处理；不影响本编排）' };
@@ -205,8 +205,28 @@ export function teamStatusOf(agentTeams, agent) {
 }
 
 /**
+ * 当前 agent 的子代理深度（根 = 0）。读宿主 session header 的 delegationDepth，再看运行时
+ * options.subagentDepth，取大者（与宿主 depth.js 的 delegationDepthOf 同口径）。
+ */
+export function agentDepthOf(agent) {
+  let depth = 0;
+  try {
+    const h = Number(agent?.session?.header?.delegationDepth);
+    if (Number.isSafeInteger(h) && h > depth) depth = h;
+  } catch { /* ignore */ }
+  try {
+    const o = Number(agent?.options?.subagentDepth);
+    if (Number.isSafeInteger(o) && o > depth) depth = o;
+  } catch { /* ignore */ }
+  return depth;
+}
+
+/**
  * 尝试自动派发一个子代理。绝不抛错：不可用时返回 { ok:false, mode:'instruct', reason }，调用方降级为指令。
- * 需要：subagents 服务（startActivation）、当前 agent 是子代理树根、spawn（或 fork）提供方。
+ * 需要：subagents 服务（startActivation）、当前会话的 live agent、spawn（或 fork）提供方。
+ * 不要求当前 agent 是树根：DSH 的 startActivation 只校验 parent 是 exact live agent（宿主自带的
+ * subagent 工具也是把同一个 exec.agent 原样当 parent），深度交给宿主：maxDepth = 当前深度 + 1，
+ * 每层最多再派一层（根 agent 派出的子代理 maxDepth=1，和以前一样；子代理派出的孙代理 maxDepth=2）。
  */
 export async function tryAutoDispatch({ subagents, agentTeams, agent, orch, task, prompt, signal, kind = 'start' } = {}) {
   const team = teamStatusOf(agentTeams, agent);
@@ -217,17 +237,20 @@ export async function tryAutoDispatch({ subagents, agentTeams, agent, orch, task
   if (!agent || !agent.session || typeof agent.session.id !== 'string' || !agent.session.id) {
     return { ...base, reason: '拿不到当前会话的 live agent（降级为指令模式）' };
   }
-  if (typeof subagents.rootOf === 'function') {
-    let root;
+  const depth = agentDepthOf(agent);
+  let depthCap = null;
+  if (typeof subagents.resolveMaxDepth === 'function') {
     try {
-      root = subagents.rootOf(agent);
-    } catch (error) {
-      return { ...base, reason: `判断不出子代理树根（${error?.message ?? error}）；降级为指令模式` };
-    }
-    if (root !== agent) {
-      return { ...base, reason: '只有 Lead（子代理树根）能自动派发；子代理不嵌套派发（降级为指令模式，把指令带回给 Lead）' };
+      const cap = subagents.resolveMaxDepth(undefined);
+      if (Number.isSafeInteger(cap)) depthCap = cap;
+    } catch {
+      depthCap = null;
     }
   }
+  if (depthCap !== null && depth >= depthCap) {
+    return { ...base, reason: `宿主的子代理深度上限 ${depthCap} 已到（当前深度 ${depth}），不能再派（降级为指令模式；让上层代理派）` };
+  }
+  const maxDepth = depthCap !== null ? Math.min(depth + 1, depthCap) : depth + 1;
   let provider = null;
   try {
     const providers = subagents.providers;
@@ -251,9 +274,16 @@ export async function tryAutoDispatch({ subagents, agentTeams, agent, orch, task
         parent: agent,
         ...(signal ? { signal } : {}),
         delivery: 'parent',
-        maxDepth: 1, // 子代理（深度 1）不能再派孙代理，避免递归套娃
+        maxDepth, // 绝对深度上限 = 当前深度 + 1：这一层派生出来的子代理不能再往下派
       });
-      return { ok: true, mode: 'auto', provider, agentName: res?.name ?? name, team };
+      // 真实宿主里 startActivation 可能拒收（parent 校验不过等）或返回空值/明确失败；
+      // 这种情况不能当成功，降级为指令模式并把原因带回去
+      if (!res || res.ok === false || res.error) {
+        const why = res?.error?.message ?? res?.error?.code ?? res?.error ?? res?.message ?? '宿主没返回激活结果';
+        return { ...base, reason: `自动派发未生效：${why}（已降级为指令模式）` };
+      }
+      // childId 是子会话 id（宿主 startActivation 成功回执里的 childId），回填 subagent/end 的 info.id 靠它
+      return { ok: true, mode: 'auto', provider, agentName: res?.name ?? name, childId: res?.childId ?? null, team };
     } catch (error) {
       lastError = error;
       const code = error?.code || '';
@@ -265,3 +295,17 @@ export async function tryAutoDispatch({ subagents, agentTeams, agent, orch, task
     reason: `自动派发失败：${lastError?.code ? `${lastError.code} ` : ''}${lastError?.message ?? lastError}（已降级为指令模式）`,
   };
 }
+
+/* 回填 / Team 同步（定义在 orchestration-sync.js；这里再导出，保持派发模块的对外面） */
+export {
+  normalizeAgentName,
+  extractSubagentOutput,
+  teamDesiredStatus,
+  planTeamActions,
+  teamSubject,
+  teamWriteScopes,
+  composeTeamDescription,
+  callerIsSubagent,
+  OrchestrationSync,
+  createOrchestrationSync,
+} from './orchestration-sync.js';

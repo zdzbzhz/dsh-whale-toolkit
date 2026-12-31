@@ -1,0 +1,132 @@
+{
+  "$schema": "../pet.schema.json",
+  "schema": "whale-pet-pack/1",
+  "id": "example",
+  "name": "示例 · 小团子",
+  "author": "鲸鱼工具箱",
+  "version": "1.0.0",
+  "description": "占位示例角色包：一只中性小团子/小鲸鱼，用 PIL 画的简单形状。演示格式怎么填，可随意复制修改成你自己的角色。",
+  "canvas": {
+    "w": 1392,
+    "h": 1200
+  },
+  "layers": {
+    "base": "assets/base.png",
+    "handLeft": {
+      "src": "assets/hand_left.png",
+      "x": 0,
+      "y": 0,
+      "w": 1392,
+      "h": 1200,
+      "pressedOffset": {
+        "x": 0,
+        "y": 12
+      }
+    },
+    "handRight": {
+      "src": "assets/hand_right.png",
+      "x": 0,
+      "y": 0,
+      "w": 1392,
+      "h": 1200,
+      "pressedOffset": {
+        "x": 0,
+        "y": 12
+      }
+    }
+  },
+  "expressions": {
+    "default": "assets/expr_default.png",
+    "happy": "assets/expr_happy.png",
+    "angry": "assets/expr_angry.png",
+    "surprised": "assets/expr_surprised.png",
+    "thinking": "assets/expr_thinking.png",
+    "shy": "assets/expr_shy.png",
+    "sleepy": "assets/expr_sleepy.png",
+    "speechless": "assets/expr_speechless.png"
+  },
+  "bubble": {
+    "x": 436,
+    "y": 30,
+    "w": 520,
+    "h": 300,
+    "background": "#ffffff",
+    "borderColor": "#7aa8e8",
+    "borderWidth": 4,
+    "radius": 28,
+    "titleColor": "#2b3a55",
+    "textColor": "#3a4a60",
+    "titleSize": 40,
+    "fontSize": 32,
+    "lineHeight": 1.4,
+    "padding": "20px 30px 16px",
+    "maxChars": 3000,
+    "holdMs": 2600,
+    "shadow": "0 6px 18px rgba(90, 140, 200, 0.18)",
+    "tail": {
+      "x": 230,
+      "w": 56,
+      "h": 44,
+      "fill": "#ffffff",
+      "stroke": "#7aa8e8",
+      "strokeWidth": 4
+    }
+  },
+  "speech": {
+    "x": 1040,
+    "y": 50,
+    "w": 300,
+    "maxH": 300,
+    "background": "#ffffff",
+    "borderColor": "#a9d5c4",
+    "borderWidth": 3,
+    "radius": 24,
+    "textColor": "#33474a",
+    "fontSize": 30,
+    "lineHeight": 1.4,
+    "padding": "14px 20px",
+    "maxChars": 90,
+    "holdMs": 4200,
+    "shadow": "0 4px 14px rgba(90, 150, 140, 0.16)"
+  },
+  "behavior": {
+    "idleSleepMs": 180000,
+    "expressions": {
+      "idle": "default",
+      "thinking": "thinking",
+      "happy": "happy",
+      "surprised": "surprised",
+      "sleepy": "sleepy",
+      "tool": "thinking"
+    }
+  },
+  "voice": {
+    "enabled": false,
+    "engine": "",
+    "voiceId": "",
+    "style": "",
+    "volume": 1
+  },
+  "copyright": "示例占位 · 可随意改",
+  "license": "CC0-1.0",
+  "credits": "鲸鱼工具箱 · tools/make_example_pack.py 生成",
+  "sprites": {
+    "assets/base.png": "sprites/base.png",
+    "assets/hand_left.png": "sprites/hand_left.png",
+    "assets/hand_right.png": "sprites/hand_right.png",
+    "assets/expr_default.png": "sprites/expr_default.png",
+    "assets/expr_happy.png": "sprites/expr_happy.png",
+    "assets/expr_angry.png": "sprites/expr_angry.png",
+    "assets/expr_surprised.png": "sprites/expr_surprised.png",
+    "assets/expr_thinking.png": "sprites/expr_thinking.png",
+    "assets/expr_shy.png": "sprites/expr_shy.png",
+    "assets/expr_sleepy.png": "sprites/expr_sleepy.png",
+    "assets/expr_speechless.png": "sprites/expr_speechless.png"
+  },
+  "body": {
+    "x": 393,
+    "y": 415,
+    "w": 823,
+    "h": 708
+  }
+}

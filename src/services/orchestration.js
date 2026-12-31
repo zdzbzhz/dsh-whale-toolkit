@@ -67,6 +67,28 @@ function fail(message, code = 'ORCH_ERROR') {
 
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 
+/** 子代理名取最后一段（模型面名字是 root/.../child 的斜杠路径 → child）。 */
+export function normalizeAgentName(name) {
+  const raw = String(name ?? '').trim();
+  if (!raw) return '';
+  const parts = raw.split('/').map((s) => s.trim()).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : '';
+}
+
+/** 从 subagent/end 的 lastAssistantMessage（ContentBlock[]）或字符串里抽文本。 */
+function extractSubagentOutput(value) {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map((item) => extractSubagentOutput(item)).filter(Boolean).join('\n');
+  if (typeof value === 'object') {
+    if (typeof value.text === 'string') return value.text;
+    if (typeof value.output === 'string') return value.output;
+    if (typeof value.content === 'string') return value.content;
+    if (Array.isArray(value.content)) return extractSubagentOutput(value.content);
+  }
+  return '';
+}
+
 function cleanText(value, maxChars, label, { required = false } = {}) {
   const text = String(value ?? '').trim();
   if (required && !text) fail(`${label} 不能为空`, 'ORCH_BAD_ARG');
@@ -314,6 +336,7 @@ export class OrchestrationService {
         findings: Array.isArray(orch.findings) ? orch.findings : [],
         logs: Array.isArray(orch.logs) ? orch.logs : [],
         limits: { ...ORCH_DEFAULTS, ...(orch.limits ?? {}) },
+        teamSync: orch.teamSync ?? null,
         nextFindingId: Number(orch.nextFindingId) || 1,
         nextTaskNumber: Number(orch.nextTaskNumber) || 1,
       };
@@ -458,6 +481,12 @@ export class OrchestrationService {
       assignee: spec.assignee,
       agent: null,
       dispatch: null,
+      activeRun: null,
+      backfill: null,
+      lastRun: null,
+      subagentRuns: [],
+      teamLink: null,
+      teamSyncNotice: null,
       status: 'todo',
       round: 0,
       reviews: 0,
@@ -482,6 +511,7 @@ export class OrchestrationService {
       tasks,
       findings: [],
       nextFindingId: 1,
+      teamSync: null,
       logs: [],
       createdAt: at,
       updatedAt: at,
@@ -530,6 +560,7 @@ export class OrchestrationService {
     const conflicts = activeScopeConflicts(orch);
     const openFindings = this._openFindings(orch);
     const next = this._nextActions(orch, { ready, active });
+    const backfill = (orch.tasks ?? []).filter((t) => t.backfill).map((t) => ({ taskId: t.id, ...t.backfill }));
     return {
       id: orch.id,
       title: orch.title,
@@ -542,6 +573,8 @@ export class OrchestrationService {
       conflicts,
       openFindings: openFindings.length,
       limits: { ...orch.limits },
+      backfill,
+      teamSync: orch.teamSync ? { ...orch.teamSync } : null,
       next,
     };
   }
@@ -577,6 +610,9 @@ export class OrchestrationService {
     for (const t of orch.tasks.filter((x) => x.status === 'failed')) {
       actions.push({ kind: 'failed', taskId: t.id, text: `${t.id} 失败（${t.failedReason || '—'}）→ guizhou_orch_advance(orchId="${orch.id}", taskId="${t.id}", action="reopen") 或 guizhou_orch_finish(orchId="${orch.id}", status="failed")` });
     }
+    for (const t of orch.tasks.filter((x) => x.backfill?.text)) {
+      actions.push({ kind: 'backfill', taskId: t.id, text: t.backfill.text });
+    }
     return actions;
   }
 
@@ -600,7 +636,9 @@ export class OrchestrationService {
     const built = normalized.map((spec) => ({
       id: spec.id, title: spec.title, detail: spec.detail, role: spec.role,
       dependsOn: [...spec.dependsOn], writeScopes: [...spec.writeScopes], acceptance: spec.acceptance,
-      assignee: spec.assignee, agent: null, dispatch: null, status: 'todo', round: 0, reviews: 0,
+      assignee: spec.assignee, agent: null, dispatch: null, activeRun: null,
+      backfill: null, lastRun: null, subagentRuns: [], teamLink: null, teamSyncNotice: null,
+      status: 'todo', round: 0, reviews: 0,
       failedReason: null, createdAt: this.now(), updatedAt: this.now(), startedAt: null, submittedAt: null,
       doneAt: null, submitSummary: '', history: [],
     }));
@@ -753,6 +791,9 @@ export class OrchestrationService {
       default:
         fail(`未知 action "${action}"；可用：start / submit / resolve / fail / reopen / assign`, 'ORCH_BAD_ARG');
     }
+    // 任务推进了（状态变了或 resolve 了 findings）→ 旧的回填提醒/Team 提醒清掉
+    if (task.backfill && (task.status !== from || action === 'resolve')) task.backfill = null;
+    if (task.teamSyncNotice && task.status !== from) task.teamSyncNotice = null;
     task.updatedAt = this.now();
     this._persist();
     return { orch: clone(orch), task: clone(task), from, to: task.status, headline, notices };
@@ -856,6 +897,8 @@ export class OrchestrationService {
       task.lastReviewer = who;
       if (summary) task.lastReviewSummary = truncate(summary, 500);
     }
+    task.backfill = null;
+    task.teamSyncNotice = null;
     task.updatedAt = this.now();
     this._persist();
     return { orch: clone(orch), task: clone(task), created: clone(created), from, to: task.status, roundLimitHit, openFindings: this._openFindings(orch, task.id).length };
@@ -875,9 +918,234 @@ export class OrchestrationService {
       provider: info.provider ? String(info.provider).slice(0, 40) : null,
       kind: info.kind ? String(info.kind).slice(0, 20) : null,
       round: task.round,
+      // 子代理的 child session id（startActivation 回执）+ runId（如果宿主给）：subagent/end 靠它对上任务
+      childId: info.childId ? String(info.childId).slice(0, 200) : null,
+      runId: info.runId ? String(info.runId).slice(0, 200) : null,
     };
     if (info.agent) task.agent = String(info.agent).slice(0, 120);
+    // 运行时链接单独存（start/submit 会清 dispatch，但子会话结束事件还得对上任务）
+    task.activeRun = info.childId || info.runId
+      ? { at: task.dispatch.at, childId: task.dispatch.childId, runId: task.dispatch.runId, agent: task.dispatch.agent, kind: task.dispatch.kind, round: task.dispatch.round }
+      : null;
     this._log(orch, 'dispatched', `${task.id} 已派发（${task.dispatch.mode}${task.dispatch.agent ? `，agent=${task.dispatch.agent}` : ''}，kind=${task.dispatch.kind || '-'}）`, { taskId: task.id });
+    this._persist();
+    return clone(orch);
+  }
+
+  /* ---------- 对外：子代理运行回填（subagent/start、subagent/end） ---------- */
+
+  /** 这个名字可能对应哪个任务：task.agent / dispatch.agent / 建议名 coder-t1 / reviewer-t1 / assignee。 */
+  _agentNamesOf(task) {
+    const out = new Set();
+    const push = (value) => {
+      const n = normalizeAgentName(value);
+      if (n) out.add(n);
+    };
+    push(task?.agent);
+    push(task?.dispatch?.agent);
+    if (/^[A-Za-z][A-Za-z0-9-]{1,31}$/.test(String(task?.assignee ?? ''))) push(task.assignee);
+    push(`${task?.role ?? 'coder'}-${task?.id ?? ''}`);
+    push(`reviewer-${task?.id ?? ''}`);
+    return out;
+  }
+
+  /**
+   * 在全部协作任务里找某个子代理 run 对应的任务：
+   * 1) childId（subagent/end 的 id，等于 startActivation 回执的 childId）精确匹配；
+   * 2) runId；
+   * 3) agent 名（只在未收口的协作任务里找，且 parentSessionId 要对得上 orch.sessionId）。
+   * 找不到返回 null（不是编排派的子代理）。
+   */
+  locateSubagent(info = {}, { name = '' } = {}) {
+    const runId = info.runId ? String(info.runId) : '';
+    const childId = info.id ? String(info.id) : '';
+    const agentName = normalizeAgentName(name || info.name || info.agentName || '');
+    const parentSessionId = info.parentSessionId ? String(info.parentSessionId) : '';
+    const orchs = Object.values(this.data.orchestrations ?? {});
+    const scan = (pred, list = orchs) => {
+      for (const orch of list) {
+        for (const task of orch.tasks ?? []) if (pred(task, orch)) return { orch, task };
+      }
+      return null;
+    };
+    if (childId) {
+      const hit = scan((t) => t.activeRun?.childId === childId || t.dispatch?.childId === childId || t.lastRun?.childId === childId);
+      if (hit) return hit;
+    }
+    if (runId) {
+      const hit = scan((t) => t.activeRun?.runId === runId || t.dispatch?.runId === runId || t.lastRun?.runId === runId);
+      if (hit) return hit;
+    }
+    if (agentName) {
+      const candidates = orchs
+        .filter((o) => o.status === 'active')
+        .filter((o) => !parentSessionId || !o.sessionId || o.sessionId === parentSessionId)
+        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+      const hit = scan((task) => {
+        if (task.dispatch?.agent === agentName || task.agent === agentName) return true;
+        return this._agentNamesOf(task).has(agentName);
+      }, candidates);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  /** subagent/start：把 childId/runId 记到任务上（instruct 模式派的也记一条运行链接，结束时能回填）。 */
+  noteSubagentStart(info = {}, { name = '' } = {}) {
+    this._writable();
+    const hit = this.locateSubagent(info, { name });
+    if (!hit) return { matched: false };
+    const { orch, task } = hit;
+    const agentName = normalizeAgentName(name || info.name || info.agentName || '');
+    const at = this.now();
+    const childId = info.id ? String(info.id).slice(0, 200) : null;
+    const runId = info.runId ? String(info.runId).slice(0, 200) : null;
+    task.activeRun = {
+      at: task.activeRun?.at ?? at,
+      childId: childId ?? task.activeRun?.childId ?? null,
+      runId: runId ?? task.activeRun?.runId ?? null,
+      agent: agentName || task.activeRun?.agent || task.dispatch?.agent || task.agent || null,
+      kind: task.dispatch?.kind ?? task.activeRun?.kind ?? null,
+      round: task.round,
+    };
+    if (task.dispatch) {
+      if (childId) task.dispatch.childId = childId;
+      if (runId) task.dispatch.runId = runId;
+      if (agentName && !task.dispatch.agent) task.dispatch.agent = agentName.slice(0, 120);
+    } else if (orch.status === 'active') {
+      task.dispatch = {
+        at,
+        mode: 'instruct',
+        agent: agentName ? agentName.slice(0, 120) : null,
+        provider: info.provider ? String(info.provider).slice(0, 40) : null,
+        kind: null,
+        round: task.round,
+        childId,
+        runId,
+        linkedBy: 'subagent/start',
+      };
+    }
+    if (!task.agent && agentName) task.agent = agentName.slice(0, 120);
+    task.updatedAt = at;
+    orch.updatedAt = at;
+    this._log(orch, 'subagent.start', `子代理 ${agentName || task.dispatch?.agent || '?'} 开始（child=${childId || '-'}）→ 关联任务 ${task.id}`, { taskId: task.id });
+    this._persist();
+    return { matched: true, ownerId: orch.ownerId, orchId: orch.id, taskId: task.id, agent: agentName || null };
+  }
+
+  /**
+   * subagent/end 回填：成功但任务没推进 → 写回填提醒（半自动）；异常停止 → 自动标 failed；其余只记 lastRun。
+   * 任何情况都清掉这次 run 的 dispatch（下次可重派），任务已推进/收口时不改状态。
+   */
+  backfillSubagentEnd(info = {}, { name = '' } = {}) {
+    this._writable();
+    const hit = this.locateSubagent(info, { name });
+    if (!hit) return { matched: false };
+    const { orch, task } = hit;
+    const at = this.now();
+    const stopReason = String(info.stopReason ?? info.reason ?? 'unknown').slice(0, 80) || 'unknown';
+    const ok = stopReason === 'completed';
+    const agentName =
+      normalizeAgentName(name || info.name || info.agentName || '') || task.dispatch?.agent || task.agent || null;
+    const childId = info.id ? String(info.id).slice(0, 200) : null;
+    const runId = info.runId ? String(info.runId).slice(0, 200) : null;
+    const output = truncate(extractSubagentOutput(info.lastAssistantMessage ?? info.output ?? info.lastMessage), 600);
+    const from = task.status;
+    let to = from;
+    let action = 'recorded';
+    let reminder = null;
+    let failedReason = null;
+
+    const dispatchMatches =
+      !!task.dispatch &&
+      ((childId && task.dispatch.childId === childId) ||
+        (runId && task.dispatch.runId === runId) ||
+        (!task.dispatch.childId && !task.dispatch.runId && !!agentName && (task.dispatch.agent === agentName || task.agent === agentName)));
+
+    if (orch.status === 'active') {
+      if (!ok) {
+        if (task.status === 'todo' || task.status === 'doing') {
+          task.status = 'failed';
+          task.failedReason = `subagent_${stopReason}`.slice(0, 90);
+          failedReason = task.failedReason;
+          to = 'failed';
+          action = 'failed';
+          this._pushHistory(task, { at, action: 'subagent.fail', from, to: 'failed', by: agentName, reason: task.failedReason });
+        } else {
+          reminder = `子代理 ${agentName || '?'} 以 ${stopReason} 结束，任务 ${task.id} 仍是 ${task.status}：看它的汇报后决定重派 / 手动推进`;
+        }
+      } else if (task.status === 'todo' || task.status === 'doing') {
+        reminder = `子代理 ${agentName || '?'} 已结束（completed），但任务 ${task.id} 还是 ${task.status}（没 start/submit）：看交付说明后 guizhou_orch_advance(action="submit"|"fail")，或重新派`;
+      } else if (task.status === 'review') {
+        reminder = `审查子代理 ${agentName || '?'} 已结束（completed），但任务 ${task.id} 还在 review（没调 guizhou_orch_review）：看它的结论后手动 review，或重派 reviewer`;
+      }
+    }
+    if (dispatchMatches) task.dispatch = null;
+    // 这次 run 结束了：运行时链接清掉（别动后来新派的另一个 run）
+    const active = task.activeRun;
+    if (
+      active &&
+      ((childId && active.childId === childId) ||
+        (runId && active.runId === runId) ||
+        (!active.childId && !active.runId && !!agentName && active.agent === agentName))
+    ) {
+      task.activeRun = null;
+    }
+
+    task.lastRun = { at, runId, childId, agent: agentName, stopReason, ok, from, to, action, output };
+    task.subagentRuns = [...(Array.isArray(task.subagentRuns) ? task.subagentRuns : []), { at, runId, childId, agent: agentName, stopReason, ok, outcome: action }].slice(-10);
+    if (reminder) action = action === 'recorded' ? 'reminder' : action;
+    const text = reminder || (action === 'failed' ? `子代理 ${agentName || '?'} 以 ${stopReason} 结束 → 自动标 failed(${failedReason})` : '');
+    if (text) task.backfill = { at, kind: action, text, stopReason, agent: agentName, childId };
+    task.updatedAt = at;
+    orch.updatedAt = at;
+    this._log(orch, 'subagent.end', `${task.id}《${task.title}》子代理 ${agentName || '?'} 结束（${stopReason}）→ ${action}${text ? `：${truncate(text, 160)}` : ''}`, { taskId: task.id });
+    this._persist();
+    return { matched: true, ownerId: orch.ownerId, orchId: orch.id, taskId: task.id, from, to, action, reminder, stopReason, ok };
+  }
+
+  /* ---------- 对外：Team 任务板同步结果 ---------- */
+
+  /** 记下 Team 镜像结果（teamLink/teamRevision/teamSyncNotice/teamSync 摘要）；不改任务状态。 */
+  recordTeamSync(ownerId, id, { links = [], notices = [], summary = null } = {}) {
+    this._writable();
+    const orch = this._find(ownerId, id);
+    const at = this.now();
+    for (const link of Array.isArray(links) ? links : []) {
+      const task = (orch.tasks ?? []).find((t) => t.id === String(link?.taskId ?? ''));
+      if (!task) continue;
+      task.teamLink = {
+        teamTaskId: link.teamTaskId ? String(link.teamTaskId) : null,
+        teamRevision: Number.isFinite(Number(link.teamRevision)) ? Number(link.teamRevision) : null,
+        teamStatus: link.teamStatus ? String(link.teamStatus) : null,
+        syncedAt: at,
+      };
+      task.updatedAt = at;
+    }
+    for (const notice of Array.isArray(notices) ? notices : []) {
+      const task = (orch.tasks ?? []).find((t) => t.id === String(notice?.taskId ?? ''));
+      if (!task) continue;
+      task.teamSyncNotice = {
+        at,
+        kind: notice.kind ? String(notice.kind) : 'team_notice',
+        text: truncate(String(notice.text ?? ''), 500),
+        teamTaskId: notice.teamTaskId ? String(notice.teamTaskId) : null,
+      };
+      task.updatedAt = at;
+    }
+    orch.teamSync = {
+      at,
+      mode: 'mirror',
+      mirrored: (orch.tasks ?? []).filter((t) => t.teamLink?.teamTaskId).length,
+      total: (orch.tasks ?? []).length,
+      created: Number(summary?.created) || 0,
+      updated: Number(summary?.updated) || 0,
+      unchanged: Number(summary?.unchanged) || 0,
+      errors: Array.isArray(summary?.errors) ? summary.errors.slice(0, 5) : [],
+      text: String(summary?.text ?? `已镜像 ${(orch.tasks ?? []).filter((t) => t.teamLink?.teamTaskId).length}/${(orch.tasks ?? []).length} 个任务`),
+    };
+    orch.updatedAt = at;
+    this._log(orch, 'team.sync', `Team 任务板同步：${orch.teamSync.text}`);
     this._persist();
     return clone(orch);
   }

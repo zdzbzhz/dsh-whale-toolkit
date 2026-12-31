@@ -2,14 +2,9 @@
  * 记忆服务 mixin（由 memory.js Object.assign 到 MemoryService.prototype）。
  */
 
-import path from 'node:path';
-import fs from 'node:fs';
-import { ensureDir, atomicWrite, readText, safeName, exists } from '../util/fsx.js';
-import { newId } from '../util/misc.js';
-import { normalizeSpace, uniqueTerms, bigramSet, jaccard, sha1, snippetOf, truncate, fmtTime, todayKey } from '../util/text.js';
-import { replacePronoun } from './person.js';
+import { safeName } from '../util/fsx.js';
+import { uniqueTerms, snippetOf } from '../util/text.js';
 import { cosine } from './embeddings.js';
-import { DEFAULTS, parseJsonObject, metaOf, relatedOf, itemFromRow, tombstoneFromRow, EXPAND_SYSTEM_PROMPT, JUDGE_SYSTEM_PROMPT, DISTILL_SYSTEM_PROMPT } from './memory-helpers.js';
 
 export const rankMethods = {
   search(owner, query, { limit = 8, includeSuperseded = false, includeArchived = false, touch = false, applyMood = true } = {}) {
@@ -36,6 +31,8 @@ export const rankMethods = {
       for (const t of new Set([...doc.tf.keys(), ...doc.keyTerms])) df.set(t, (df.get(t) || 0) + 1);
     }
     const now = Date.now();
+    // 情绪信号只查一次库：每个带情绪标签的候选都复用它（原来每行查一次）
+    const moodSignal = applyMood ? this.moodSignalOf(ownerId) : null;
     const scored = [];
     for (const doc of docs) {
       let score = 0;
@@ -56,14 +53,14 @@ export const rankMethods = {
       score += 0.05 * Math.exp(-ageDays / 180);
       const hotness = hotMap.get(doc.row.topic) || 0;
       score *= this.heatFactor(hotness);
-      if (applyMood) score *= this.moodFactor(doc.row, ownerId);
+      if (applyMood) score *= this.moodFactor(doc.row, ownerId, moodSignal);
       scored.push({ ...doc.row, score, hotness, snippet: snippetOf(doc.row.text, terms, 220) });
     }
     scored.sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt);
     const out = scored.slice(0, Math.max(1, Math.min(50, Number(limit) || 8)));
     if (touch && out.length) {
       try {
-        for (const topic of new Set(out.map((r) => r.topic))) this.bumpUsage(ownerId, topic, 'search', 1);
+        this.bumpUsageMany(ownerId, [...new Set(out.map((r) => r.topic))], 'search', 1);
       } catch {
         /* ignore */
       }
@@ -120,15 +117,16 @@ export const rankMethods = {
     const markSearch = (rows) => {
       if (touch && rows.length) {
         try {
-          for (const topic of new Set(rows.map((r) => r.topic))) this.bumpUsage(ownerId, topic, 'search', 1);
+          this.bumpUsageMany(ownerId, [...new Set(rows.map((r) => r.topic))], 'search', 1);
         } catch {
           /* ignore */
         }
       }
     };
+    const signal = this.moodSignalOf(ownerId);
     const withMood = (rows) =>
       rows
-        .map((r) => ({ ...r, score: r.score * this.moodFactor(r, ownerId) }))
+        .map((r) => ({ ...r, score: r.score * this.moodFactor(r, ownerId, signal) }))
         .sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt);
     const emb = this.embedder;
     if (!emb || !emb.enabled) {

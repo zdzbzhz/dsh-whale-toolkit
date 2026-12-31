@@ -30,8 +30,8 @@ test('配置单一来源：manifest 派生默认值/白名单/schema/两套设�
   for (const fields of [panel, page]) {
     const today = fields.find((f) => f.key === 'recall.todayDir');
     assert.ok(today, 'todayDir 应出现在设置页');
-    assert.equal(fields.find((f) => f.key === 'memory.indexPlacement').restart, true);
-    assert.equal(fields.find((f) => f.key === 'tools.enabled').restart, true);
+    assert.equal(fields.find((f) => f.key === 'memory.indexPlacement').restart, false, '主题索引位置保存即热生效');
+    assert.equal(fields.find((f) => f.key === 'tools.enabled').restart, false, '模型工具开关保存即热生效');
     assert.equal(fields.find((f) => f.key === 'recall.todayDir').type, 'str');
   }
   assert.equal(panel.find((f) => f.key === 'memory.sessionSwitch.defaultOn').type, 'bool');

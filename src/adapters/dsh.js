@@ -62,6 +62,21 @@ export function createHostAdapter(ctx, logger = createLogger(ctx, 'guizhou')) {
       return registerPrompt('context', descriptor, 'context');
     },
 
+    /**
+     * DSH 的 system-prompt/assemble 瀑布（可 await）：在动态上下文定稿前把异步工作（如真向量查证）做完，
+     * 再改写自己那条 context 的文本。宿主没有这个钩子时返回 noop，不影响同步路径。
+     */
+    onPromptAssemble(handler) {
+      if (typeof handler !== 'function' || typeof ctx?.on !== 'function') return noop;
+      try {
+        const off = ctx.on('system-prompt/assemble', handler, { prepend: true });
+        return typeof off === 'function' ? off : noop;
+      } catch (error) {
+        logger.warn(`[guizhou] system-prompt/assemble 监听失败: ${error?.message ?? error}`);
+        return noop;
+      }
+    },
+
     registerTool(definition) {
       if (this.hasTools) {
         try {

@@ -109,6 +109,33 @@ const MANIFESTS = {
     listens: [],
     permissions: { sharedData: ['modules/orchestration/'], network: false },
   },
+  writing: {
+    id: 'writing',
+    version: VERSION,
+    description: '写作能力块（0.2）：写作体检 / 改法示范 / 迭代记录 / 文风档案（可选）/ 大纲模板 / 设定集 / 连续性检查 / 润色清单',
+    dependsOn: storageDep,
+    provides: ['writing'],
+    listens: [],
+    permissions: { sharedData: ['writing/'], network: false },
+  },
+  pet: {
+    id: 'pet',
+    version: VERSION,
+    description: '桌宠事件流：assistant-stream / session 事件 → 同源 SSE（/dsh-whale-toolkit/pet/stream?follow=会话）',
+    dependsOn: noDeps,
+    provides: ['pet'],
+    listens: [],
+    permissions: { sharedData: ['modules/pet/'], network: false },
+  },
+  parallel: {
+    id: 'parallel',
+    version: VERSION,
+    description: '并行会话窗口（0.2，客户端群聊式窗口）：功能开关，关掉后入口隐藏、任务板接口停用',
+    dependsOn: storageDep,
+    provides: [],
+    listens: [],
+    permissions: { sharedData: [], network: false },
+  },
 };
 // configSchema 由 src/config-manifest.js 派生（与默认值/归一化/设置页同源），不再手工重复
 for (const manifest of Object.values(MANIFESTS)) manifest.configSchema = schemaForModule(manifest.id);

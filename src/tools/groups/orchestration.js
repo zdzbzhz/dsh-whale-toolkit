@@ -14,6 +14,7 @@ import {
   buildLeadInstruction,
   tryAutoDispatch,
   teamStatusOf,
+  agentDepthOf,
 } from '../../services/orchestration-dispatch.js';
 import { truncate } from '../../util/text.js';
 
@@ -51,7 +52,14 @@ function formatBoard(orch, view) {
     if (t.assignee || t.agent) parts.push(`负责 ${[t.assignee, t.agent && !String(t.assignee || '').includes(t.agent) ? `已派 ${t.agent}` : ''].filter(Boolean).join(' / ')}`);
     if (t.round) parts.push(`已用轮次 ${t.round}/${orch.limits.maxRounds}`);
     if (t.failedReason) parts.push(`失败原因 ${t.failedReason}`);
+    if (t.teamLink?.teamTaskId) parts.push(`Team 任务 ${t.teamLink.teamTaskId}${t.teamLink.teamStatus ? `(${t.teamLink.teamStatus})` : ''}`);
     lines.push(parts.join(' · '));
+    if (t.lastRun?.agent || t.lastRun?.stopReason) {
+      const o = t.lastRun.output ? `：${truncate(t.lastRun.output.replace(/\s+/g, ' '), 120)}` : '';
+      lines.push(`  ↳ 上次子代理 ${t.lastRun.agent || '?'} 结束（${t.lastRun.stopReason}）${o}`);
+    }
+    if (t.backfill?.text) lines.push(`  ↳ 回填：${t.backfill.text}`);
+    if (t.teamSyncNotice?.text) lines.push(`  ↳ Team 提醒：${t.teamSyncNotice.text}`);
   }
   const open = (orch.findings ?? []).filter((f) => f.status === 'open');
   if (orch.findings?.length) {
@@ -66,6 +74,7 @@ function formatBoard(orch, view) {
     for (const c of view.conflicts) lines.push(`  ! ${c.a} 与 ${c.b} 重叠：${c.shared.join('；')}`);
   }
   if (orch.finishNote) lines.push(`收口备注：${orch.finishNote}`);
+  if (orch.teamSync?.text) lines.push(`Team 同步：${orch.teamSync.text}`);
   if (view.next?.length) {
     lines.push('下一步：');
     for (const a of view.next) lines.push(`  → ${a.text}`);
@@ -91,14 +100,20 @@ function dispatchCapability(hostService, exec) {
     return '派发模式：指令 + 状态跟踪（宿主没有 subagents 服务，不能自动派发；指令模式照常可用）';
   }
   if (!agent || !agent.session?.id) return '派发模式：指令 + 状态跟踪（拿不到当前会话的 live agent）';
-  try {
-    if (typeof subagents.rootOf === 'function' && subagents.rootOf(agent) !== agent) {
-      return '派发模式：指令 + 状态跟踪（当前不是 Lead / 子代理树根，不嵌套派发）';
+  const depth = agentDepthOf(agent);
+  let cap = null;
+  if (typeof subagents.resolveMaxDepth === 'function') {
+    try {
+      const c = subagents.resolveMaxDepth(undefined);
+      if (Number.isSafeInteger(c)) cap = c;
+    } catch {
+      cap = null;
     }
-  } catch {
-    return '派发模式：指令 + 状态跟踪（判断不出子代理树根）';
   }
-  return '派发模式：指令 + 状态跟踪，可自动派发（guizhou_orch_dispatch mode="auto"：宿主 subagents 服务可用）';
+  if (cap !== null && depth >= cap) {
+    return `派发模式：指令 + 状态跟踪（宿主子代理深度上限 ${cap} 已到，当前深度 ${depth}，不能再自动派；可把指令带回上层）`;
+  }
+  return `派发模式：指令 + 状态跟踪，可自动派发（guizhou_orch_dispatch mode="auto"：宿主 subagents 服务可用，当前深度 ${depth}）`;
 }
 
 const TASK_SPEC_ITEM = {
@@ -143,6 +158,18 @@ export function buildOrchestrationTools(h) {
       throw error;
     }
   };
+  // Team 任务板镜像：只有宿主有 agentTeams 且 Team 模式开启、调用方是 Lead 时才真的同步；
+  // 跳过（没服务/没开/子代理）返回空串（Team 模式那行已经写清现状），出错也只回一行不崩。
+  const syncTeam = async (engine, exec, owner, orchId) => {
+    try {
+      if (!engine.sync || typeof engine.sync.syncToTeam !== 'function') return '';
+      const res = await engine.sync.syncToTeam(exec?.agent, owner, orchId, hostService('agentTeams'));
+      if (!res || res.skipped) return '';
+      return `Team 同步：${res.text}`;
+    } catch (error) {
+      return `Team 同步失败：${error?.message ?? error}`;
+    }
+  };
 
   return [
     defineTool(
@@ -170,12 +197,13 @@ export function buildOrchestrationTools(h) {
         writeScopes: { type: 'array', items: { type: 'string' }, description: '默认计划里 coder 任务的写作用域（不填则不限）' },
       },
       ['goal'],
-      (args, exec) => {
+      async (args, exec) => {
         const engine = engineOf();
         if (!engine) return NO_ENGINE;
         return run(() => {
+          const owner = ownerOf(exec);
           const orch = engine.create({
-            ownerId: ownerOf(exec),
+            ownerId: owner,
             sessionId: sidOf(exec),
             title: args.title,
             goal: args.goal,
@@ -196,7 +224,10 @@ export function buildOrchestrationTools(h) {
             const prompt = buildTaskPrompt(orch, picked.task, { kind: picked.kind });
             parts.push(buildLeadInstruction(orch, picked.task, { kind: picked.kind, prompt }));
           }
-          return parts.join('\n');
+          return syncTeam(engine, exec, owner, orch.id).then((line) => {
+            if (line) parts.push(line);
+            return parts.join('\n');
+          });
         });
       },
     ),
@@ -225,14 +256,16 @@ export function buildOrchestrationTools(h) {
         },
       },
       ['orchId'],
-      (args, exec) => {
+      async (args, exec) => {
         const engine = engineOf();
         if (!engine) return NO_ENGINE;
         return run(() => {
           const owner = ownerOf(exec);
+          const syncAfter = (text, orchId) =>
+            syncTeam(engine, exec, owner, orchId).then((line) => (line ? `${text}\n${line}` : text));
           if (args.taskId && args.patch && typeof args.patch === 'object') {
             const orch = engine.updateTask(owner, args.orchId, args.taskId, args.patch);
-            return `任务 ${args.taskId} 已更新。\n${formatBoard(orch, engine.view(orch))}`;
+            return syncAfter(`任务 ${args.taskId} 已更新。\n${formatBoard(orch, engine.view(orch))}`, orch.id);
           }
           if (!Array.isArray(args.tasks) || args.tasks.length === 0) {
             return '没做成：guizhou_orch_plan 需要 tasks 数组，或 taskId + patch。';
@@ -241,7 +274,7 @@ export function buildOrchestrationTools(h) {
           const parts = [`${args.replace ? '已整体替换' : '已追加'}任务列表（共 ${orch.tasks.length} 个）。`, formatBoard(orch, engine.view(orch))];
           const conflicts = formatPlanConflicts(planScopeConflicts(orch.tasks));
           if (conflicts) parts.push(conflicts);
-          return parts.join('\n');
+          return syncAfter(parts.join('\n'), orch.id);
         });
       },
     ),
@@ -254,7 +287,7 @@ export function buildOrchestrationTools(h) {
         verbose: { type: 'boolean', description: 'true = 附最近 10 条日志' },
       },
       [],
-      (args, exec) => {
+      async (args, exec) => {
         const engine = engineOf();
         if (!engine) return NO_ENGINE;
         return run(() => {
@@ -267,15 +300,19 @@ export function buildOrchestrationTools(h) {
               ...rows.map((r) => `- ${r.id}《${r.title}》· ${statusLabel(r.status)} · done ${r.counts.done}/${r.tasks} · 未解决 findings ${r.openFindings} · 上限 轮次${r.limits.maxRounds}/并发${r.limits.maxParallel}`),
             ].join('\n');
           }
-          const orch = engine.get(owner, args.orchId);
-          const lines = [formatBoard(orch, engine.view(orch))];
-          lines.push(`Team 模式：${teamStatusOf(hostService('agentTeams'), exec?.agent).text}`);
-          lines.push(dispatchCapability(hostService, exec));
-          if (args.verbose) {
-            const logs = (orch.logs ?? []).slice(-10);
-            if (logs.length) lines.push(`最近日志：\n${logs.map((l) => `  · ${l.type}：${l.message}`).join('\n')}`);
-          }
-          return lines.join('\n');
+          // 先做一次 Team 镜像（Team 开启时才真的调宿主；跳过返回空串），再读最新的板子
+          return syncTeam(engine, exec, owner, args.orchId).then((teamLine) => {
+            const orch = engine.get(owner, args.orchId);
+            const lines = [formatBoard(orch, engine.view(orch))];
+            lines.push(`Team 模式：${teamStatusOf(hostService('agentTeams'), exec?.agent).text}`);
+            lines.push(dispatchCapability(hostService, exec));
+            if (teamLine && !orch.teamSync) lines.push(teamLine);
+            if (args.verbose) {
+              const logs = (orch.logs ?? []).slice(-10);
+              if (logs.length) lines.push(`最近日志：\n${logs.map((l) => `  · ${l.type}：${l.message}`).join('\n')}`);
+            }
+            return lines.join('\n');
+          });
         });
       },
     ),
@@ -294,11 +331,12 @@ export function buildOrchestrationTools(h) {
         reason: { type: 'string', description: 'fail 的原因' },
       },
       ['orchId', 'action', 'taskId'],
-      (args, exec) => {
+      async (args, exec) => {
         const engine = engineOf();
         if (!engine) return NO_ENGINE;
         return run(() => {
-          const res = engine.advance(ownerOf(exec), args.orchId, {
+          const owner = ownerOf(exec);
+          const res = engine.advance(owner, args.orchId, {
             action: args.action,
             taskId: args.taskId,
             by: args.by,
@@ -310,7 +348,10 @@ export function buildOrchestrationTools(h) {
           const lines = [`${res.task.id}《${res.task.title}》：${res.from} → ${res.to} · ${res.headline}`];
           for (const n of res.notices ?? []) lines.push(`提示：${n}`);
           lines.push(formatProgress(res.orch, engine.view(res.orch)));
-          return lines.join('\n');
+          return syncTeam(engine, exec, owner, res.orch.id).then((line) => {
+            if (line) lines.push(line);
+            return lines.join('\n');
+          });
         });
       },
     ),
@@ -327,11 +368,12 @@ export function buildOrchestrationTools(h) {
         findings: { type: 'array', items: FINDING_ITEM, description: 'fail 时必填的 findings 列表；pass 时不能带' },
       },
       ['orchId', 'taskId', 'verdict'],
-      (args, exec) => {
+      async (args, exec) => {
         const engine = engineOf();
         if (!engine) return NO_ENGINE;
         return run(() => {
-          const res = engine.review(ownerOf(exec), args.orchId, {
+          const owner = ownerOf(exec);
+          const res = engine.review(owner, args.orchId, {
             taskId: args.taskId,
             verdict: args.verdict,
             reviewer: args.reviewer,
@@ -342,7 +384,10 @@ export function buildOrchestrationTools(h) {
           if (res.created?.length) lines.push(`新增 findings：${res.created.map((f) => `${f.id} [${f.severity}] ${truncate(f.message, 120)}`).join('；')}`);
           lines.push(`未解决 findings（本任务）：${res.openFindings}`);
           lines.push(formatProgress(res.orch, engine.view(res.orch)));
-          return lines.join('\n');
+          return syncTeam(engine, exec, owner, res.orch.id).then((line) => {
+            if (line) lines.push(line);
+            return lines.join('\n');
+          });
         });
       },
     ),
@@ -404,10 +449,18 @@ export function buildOrchestrationTools(h) {
           const subagents = hostService('subagents');
           const result = await tryAutoDispatch({ subagents, agentTeams: hostService('agentTeams'), agent: exec?.agent, orch, task, prompt, signal: exec?.signal, kind });
           if (result.ok) {
-            engine.recordDispatch(owner, orch.id, task.id, { mode: 'auto', agent: result.agentName, provider: result.provider, kind });
+            engine.recordDispatch(owner, orch.id, task.id, {
+              mode: 'auto',
+              agent: result.agentName,
+              provider: result.provider,
+              kind,
+              childId: result.childId ?? null,
+            });
+            const teamLine = await syncTeam(engine, exec, owner, orch.id);
             return [
-              `已自动派发 subagent ${result.agentName}（provider=${result.provider}）→ ${task.id}《${task.title}》（${task.role} / kind=${kind}）。它独立运行，完成后会收到通知；它提交/审查后用 guizhou_orch_status 看板。`,
+              `已自动派发 subagent ${result.agentName}（provider=${result.provider}）→ ${task.id}《${task.title}》（${task.role} / kind=${kind}）。它独立运行，结束后会自动回填任务板（成功没提交写提醒、异常停止自动标 failed）；它提交/审查后用 guizhou_orch_status 看板。`,
               `Team 模式：${team.text}`,
+              ...(teamLine ? [teamLine] : []),
               '',
               '派给它的指令：',
               prompt,
@@ -431,13 +484,15 @@ export function buildOrchestrationTools(h) {
         force: { type: 'boolean', description: 'true = 即使还有未完成任务 / findings 也按 done 收口（必须写 note）' },
       },
       ['orchId'],
-      (args, exec) => {
+      async (args, exec) => {
         const engine = engineOf();
         if (!engine) return NO_ENGINE;
         return run(() => {
+          const owner = ownerOf(exec);
           const status = args.status || 'done';
-          const orch = engine.finish(ownerOf(exec), args.orchId, { status, note: args.note, force: !!args.force });
-          return `协作任务 ${orch.id}《${orch.title}》已收口：${orch.status}${orch.finishForced ? '（force）' : ''}\n${formatBoard(orch, engine.view(orch))}`;
+          const orch = engine.finish(owner, args.orchId, { status, note: args.note, force: !!args.force });
+          const text = `协作任务 ${orch.id}《${orch.title}》已收口：${orch.status}${orch.finishForced ? '（force）' : ''}\n${formatBoard(orch, engine.view(orch))}`;
+          return syncTeam(engine, exec, owner, orch.id).then((line) => (line ? `${text}\n${line}` : text));
         });
       },
     ),

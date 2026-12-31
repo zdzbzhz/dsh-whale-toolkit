@@ -2,14 +2,9 @@
  * 记忆服务 mixin（由 memory.js Object.assign 到 MemoryService.prototype）。
  */
 
-import path from 'node:path';
-import fs from 'node:fs';
-import { ensureDir, atomicWrite, readText, safeName, exists } from '../util/fsx.js';
-import { newId } from '../util/misc.js';
-import { normalizeSpace, uniqueTerms, bigramSet, jaccard, sha1, snippetOf, truncate, fmtTime, todayKey } from '../util/text.js';
-import { replacePronoun } from './person.js';
-import { cosine } from './embeddings.js';
-import { DEFAULTS, parseJsonObject, metaOf, relatedOf, itemFromRow, tombstoneFromRow, EXPAND_SYSTEM_PROMPT, JUDGE_SYSTEM_PROMPT, DISTILL_SYSTEM_PROMPT } from './memory-helpers.js';
+import { ensureDir, atomicWrite, readText, safeName } from '../util/fsx.js';
+import { normalizeSpace, truncate, fmtTime, todayKey } from '../util/text.js';
+import { metaOf, itemFromRow, tombstoneFromRow } from './memory-helpers.js';
 
 export const storeMethods = {
   get(id) {
@@ -80,6 +75,11 @@ export const storeMethods = {
     const ownerId = safeName(owner || 'local', 'local');
     const topicName = safeName(topic || '', '');
     if (!topicName) return;
+    this.bumpUsageRow(ownerId, topicName, kind, n, now);
+    this.writeUsageFile(ownerId, now);
+  },
+  /** 只写 memory_usage 一行，不碰 usage.json（给批量用）。 */
+  bumpUsageRow(ownerId, topicName, kind = 'read', n = 1, now = Date.now()) {
     const column = kind === 'search' ? 'searches' : kind === 'inject' ? 'injects' : 'reads';
     this.db.run(
       `INSERT INTO memory_usage(owner_id, topic, reads, searches, injects, last_used_at) VALUES(?, ?, ?, ?, ?, ?)
@@ -92,7 +92,19 @@ export const storeMethods = {
       now,
       n,
     );
-    this.writeUsageFile(ownerId, now);
+  },
+  /** 一次记多个 topic 的热度：全写完后只重写一次 usage.json（原来每个 topic 都整份写盘）。 */
+  bumpUsageMany(owner, topics, kind = 'read', n = 1, now = Date.now()) {
+    const ownerId = safeName(owner || 'local', 'local');
+    let changed = 0;
+    for (const raw of topics || []) {
+      const topicName = safeName(raw || '', '');
+      if (!topicName) continue;
+      this.bumpUsageRow(ownerId, topicName, kind, n, now);
+      changed += 1;
+    }
+    if (changed) this.writeUsageFile(ownerId, now);
+    return changed;
   },
   writeUsageFile(owner, now = Date.now()) {
     try {
@@ -185,12 +197,10 @@ export const storeMethods = {
     }
     const hotMap = this.hotnessMap(owner);
     out.sort((a, b) => (hotMap.get(b.topic) || 0) - (hotMap.get(a.topic) || 0) || b.updatedAt - a.updatedAt);
-    for (const item of out) {
-      try {
-        this.bumpUsage(owner, item.topic, 'inject', 1);
-      } catch {
-        /* ignore */
-      }
+    try {
+      this.bumpUsageMany(owner, out.map((item) => item.topic), 'inject', 1);
+    } catch {
+      /* ignore */
     }
     return out;
   },
@@ -253,6 +263,10 @@ export const storeMethods = {
   setEmbedder(embedder) {
     this.embedder = embedder || null;
   },
+  /** recall 挂进来的向量预热入口（新记忆写入/改写时调用）。 */
+  setVecWarm(fn) {
+    this.vecWarm = typeof fn === 'function' ? fn : null;
+  },
   setLlm(fn, config = {}) {
     this.llm = typeof fn === 'function' ? fn : null;
     this.llmConfig = config || {};
@@ -264,7 +278,16 @@ export const storeMethods = {
       this.logger?.warn?.(`[memory] 归档检查失败: ${error?.message ?? error}`);
     }
   },
-  moodFactor(row, owner = null) {
+  /** 当前情绪信号（只读一次 DB）；给排序时每个候选复用，别每行都查一次库。 */
+  moodSignalOf(owner = null) {
+    if (!this.moodSignal) return null;
+    try {
+      return this.moodSignal(owner);
+    } catch {
+      return null;
+    }
+  },
+  moodFactor(row, owner = null, signal = undefined) {
     if (!this.moodSignal) return 1;
     const weight = Number(this.config.moodWeight ?? 0.3);
     if (!(weight > 0)) return 1;
@@ -272,15 +295,11 @@ export const storeMethods = {
     if (!emotion || typeof emotion !== 'object') return 1;
     const polarity = Number(emotion.polarity) || 0;
     if (!polarity) return 1;
-    let signal = null;
-    try {
-      signal = this.moodSignal(owner);
-    } catch {
-      signal = null;
-    }
-    if (!signal || !signal.polarity || !(Number(signal.strength) > 0)) return 1;
-    const align = polarity === signal.polarity ? 1 : -0.5;
-    const strength = Math.max(0, Math.min(1, Number(signal.strength) || 0));
+    // 不传 signal 时按老行为自己查；排序处会传一次查好的 signal
+    const sig = signal === undefined ? this.moodSignalOf(owner) : signal;
+    if (!sig || !sig.polarity || !(Number(sig.strength) > 0)) return 1;
+    const align = polarity === sig.polarity ? 1 : -0.5;
+    const strength = Math.max(0, Math.min(1, Number(sig.strength) || 0));
     return Math.max(0.5, 1 + weight * align * strength);
   },
 };

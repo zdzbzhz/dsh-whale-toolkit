@@ -2,14 +2,9 @@
  * 记忆服务 mixin（由 memory.js Object.assign 到 MemoryService.prototype）。
  */
 
-import path from 'node:path';
-import fs from 'node:fs';
-import { ensureDir, atomicWrite, readText, safeName, exists } from '../util/fsx.js';
-import { newId } from '../util/misc.js';
-import { normalizeSpace, uniqueTerms, bigramSet, jaccard, sha1, snippetOf, truncate, fmtTime, todayKey } from '../util/text.js';
-import { replacePronoun } from './person.js';
-import { cosine } from './embeddings.js';
-import { DEFAULTS, parseJsonObject, metaOf, relatedOf, itemFromRow, tombstoneFromRow, EXPAND_SYSTEM_PROMPT, JUDGE_SYSTEM_PROMPT, DISTILL_SYSTEM_PROMPT } from './memory-helpers.js';
+import { safeName } from '../util/fsx.js';
+import { normalizeSpace, truncate } from '../util/text.js';
+import { EXPAND_SYSTEM_PROMPT, JUDGE_SYSTEM_PROMPT, DISTILL_SYSTEM_PROMPT } from './memory-helpers.js';
 
 export const llmMethods = {
   async expandRelated({ owner = 'local', topic = null, limit = 12, force = false, agent = null, llm = null } = {}) {

@@ -179,23 +179,47 @@ test('soul-md.sessions → 鲸鱼工具箱 persona_choice：解析 33 条（含 
   }
 });
 
-test('群聊：ownerMap 群→local + skipGroupSessions=false 时群会话能拿到召回/注入；热更新也生效', async () => {
-  // 先验证：默认配置（群走独立 owner、默认不注入）
+test('群聊：默认并入主 owner 参与注入（不必手动配 ownerMap / skipGroupSessions）；ownerMap 可把群隔离；热更新也生效', async () => {
+  // 默认配置：群会话 owner 就是主 owner（ownerId=local），不改任何配置就能拿到主 owner 的注入/召回
   const a = makeApp();
   try {
     const session = a.app.get('session');
     const injector = a.app.get('recall');
+    const memory = a.app.get('memory');
+    memory.setNow('local', '主 owner 在聊：今天在家发呆。');
     const g = makeSession('onebot-group-30001-xyz');
     addTurn(session, g, 1, 1, '群里聊了一句：苹果派怎么做才好吃', '要先烤派皮。');
     const info = session.sessionInfo('onebot-group-30001-xyz');
-    assert.equal(info.ownerId, 'qq-group-30001');
+    assert.equal(info.ownerId, 'local', '默认群聊并入主 owner');
+    assert.equal(a.app.config.recall.skipGroupSessions, false, '默认不跳过群聊，不必手动配');
     injector.onInboxClaimed({ agent: { session: g }, message: { content: [{ type: 'text', text: '苹果派 怎么做 好吃' }], source: { kind: 'user' } }, turn: 2 });
-    assert.equal(injector.render({ session: g }), '', '默认群聊不注入');
+    const gtext = injector.render({ session: g });
+    assert.match(gtext, /今天在家发呆/, '默认群聊共享主 owner 的读回/注入');
   } finally {
     a.cleanup();
   }
 
-  // 测试配置：ownerMap 群→local、skipGroupSessions=false（通过 updateSettings 热更新，验证同一进程即时生效）
+  // ownerMap 显式把群映射到独立 owner → 隔离开：群拿不到主 owner 的内容，只看到自己 owner 的
+  const iso = makeApp();
+  try {
+    const app = iso.app;
+    app.updateSettings({ ownerMap: { 'qq-group:30001': 'qq-group-30001' } });
+    app.get('memory').setNow('local', '主 owner 的私事：别进群');
+    app.get('memory').setNow('qq-group-30001', '群隔离 owner 的内容：周末做苹果派');
+    const session = app.get('session');
+    const injector = app.get('recall');
+    const g = makeSession('onebot-group-30001-xyz', { title: '群聊' });
+    addTurn(session, g, 1, 1, '群里在说苹果派做法', '我也听到了。');
+    assert.equal(session.sessionInfo('onebot-group-30001-xyz').ownerId, 'qq-group-30001', 'ownerMap 把群隔离开');
+    injector.onInboxClaimed({ agent: { session: g }, message: { content: [{ type: 'text', text: '苹果派 做法' }], source: { kind: 'user' } }, turn: 2 });
+    const text = injector.render({ session: g });
+    assert.match(text, /周末做苹果派/);
+    assert.doesNotMatch(text, /别进群/, '隔离后的群看不到主 owner 的内容');
+  } finally {
+    iso.cleanup();
+  }
+
+  // 显式配置：ownerMap 群→local（与默认等价；通过 updateSettings 热更新，验证同一进程即时生效）
   const b = makeApp();
   try {
     const app = b.app;

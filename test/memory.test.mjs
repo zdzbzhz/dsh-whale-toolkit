@@ -1,4 +1,4 @@
-﻿import test from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,7 +14,7 @@ test('memory: 写入、去重、同 key 取代旧条目并留痕', () => {
     assert.equal(again.action, 'unchanged');
     assert.equal(again.id, a.id);
 
-    const b = memory.remember({ ownerId: 'local', topic: '称呼', key: 'name', text: '以后叫我主人' });
+    const b = memory.remember({ ownerId: 'local', topic: '称呼', key: 'name', text: '以后叫我船长' });
     assert.equal(b.action, 'superseded');
     assert.equal(b.supersedes, a.id);
     const old = memory.get(a.id);
@@ -27,7 +27,7 @@ test('memory: 写入、去重、同 key 取代旧条目并留痕', () => {
 
     // Markdown 正文双侧都在
     const md = fs.readFileSync(path.join(dir, 'memory', 'local', 'topics', '称呼.md'), 'utf8');
-    assert.match(md, /以后叫我主人/);
+    assert.match(md, /以后叫我船长/);
     assert.match(md, /以后叫我老板/);
     assert.match(md, /## 已取代/);
     assert.match(md, new RegExp(a.id));

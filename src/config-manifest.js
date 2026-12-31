@@ -13,6 +13,8 @@
  *   ui         是否显示在 client 面板的「参数」页
  *   page       是否显示在独立设置页的「参数」页
  *   restart    改动需要重启才生效（UI 文案自己带「需重启生效」，这里也标出来）
+ *   hint       字段下方的一句说明（设置页展示，可选）
+ *   valueLabels enum 的取值中文名（设置页下拉用，可选）
  */
 const e = (key, type, def, extra = {}) => ({ key, type, def, ...extra });
 
@@ -54,7 +56,9 @@ export const CONFIG_MANIFEST = [
   num('recall.timeFloor', 0.5, 0, 1, { editable: true, label: '时间权重下限', ui: true }),
   raw('recall.order', 900),
   flag('recall.skipSubagents', true, { editable: true, label: '子会话不注入', ui: true }),
-  flag('recall.skipGroupSessions', true, { editable: true, label: '群聊不注入', ui: true }),
+  // 默认 false：群聊默认并入主 owner（ownerId，默认 local）参与注入与读回，不必手动配 ownerMap；
+  // 想把某个群隔离开（独立 owner），在 ownerMap["qq-group:<群号>"] 里显式映射到另一个 owner。
+  flag('recall.skipGroupSessions', false, { editable: true, label: '群聊不注入', ui: true }),
   raw('recall.excludeCurrentSession', true),
   int('recall.readbackMaxChars', 4600, 500, 20000, { editable: true, label: '新会话读回上限', ui: true, page: true }),
   flag('recall.firstTurnReadback', true, { editable: true, label: '新会话读回开关', ui: true }),
@@ -102,10 +106,12 @@ export const CONFIG_MANIFEST = [
   int('memory.mdBackupKeep', 20, 1, 200),
   num('memory.hotWeight', 0.1, 0, 1, { editable: true, label: '热度权重（0–1）', ui: true, page: true }),
   int('memory.hotHalfLifeDays', 30, 1, 3650, { editable: true, label: '热度半衰期（天）', ui: true, page: true }),
-  e('memory.indexPlacement', 'enum', 'context', { values: ['context', 'section'], editable: true, label: '主题索引位置（context / section，需重启生效）', ui: true, page: true, restart: true }),
+  e('memory.indexPlacement', 'enum', 'context', { values: ['context', 'section'], editable: true, label: '主题索引位置（context / section）', ui: true, page: true }),
   e('memory.indexMode', 'enum', 'all', { values: ['all', 'recall'], editable: true, label: '索引模式（all / recall）', pageLabel: '索引模式（all/recall）', ui: true, page: true }),
   int('memory.topicRecallMax', 5, 1, 20, { editable: true, label: '按需召回主题数', ui: true }),
   int('memory.topicRecallChars', 1600, 200, 6000, { editable: true, label: '按需召回字数上限', ui: true }),
+  flag('memory.truth', true, { editable: true, label: '记忆真实化（自动想起 + 没查到不许编）', pageLabel: '记忆真实化', ui: true, page: true }),
+  int('memory.truthMaxChars', 800, 200, 2000, { editable: true, label: '自动回溯字数上限', ui: true, page: true }),
   raw('memory.sessionSwitch', { defaultOn: true, sessions: {} }, { editable: true }),
   flag('memory.sessionSwitch.defaultOn', true, { editable: true, label: '逐会话开关默认值', ui: true }),
   raw('memory.sessionSwitch.sessions', {}),
@@ -143,12 +149,21 @@ export const CONFIG_MANIFEST = [
   flag('mood.writeBehaviorFile', true, { editable: true, label: '写 behavior.json', ui: true }),
   e('mood.behaviorFile', 'strFallback', '', { editable: true, label: 'behavior.json 路径（空=默认）', ui: true }),
   int('mood.refreshMinutes', 5, 1, 1440, { editable: true, label: '行为文件刷新间隔（分钟）', ui: true }),
+  flag('mood.auto.enabled', true, { editable: true, label: '自动记录情绪（每轮结束后台判断）', pageLabel: '自动记录情绪（每轮结束自动判断）', ui: true, page: true }),
+  flag('mood.auto.useLlm', true, { editable: true, label: '自动情绪用模型判断（多花一点 token；关=规则兜底）', pageLabel: '自动情绪用模型判断（关=规则兜底）', ui: true, page: true }),
+  int('mood.auto.maxPerDay', 20, 0, 200, { editable: true, label: '自动情绪每日最多记几条（0=不记）', pageLabel: '自动情绪每日上限（条/天）', ui: true, page: true }),
   int('mood.behavior.baseMaxChars', 90, 20, 400),
   int('mood.behavior.baseMaxBubbles', 4, 1, 9),
   num('mood.behavior.msPerChar', 200, 0, 5000),
   num('mood.behavior.minDelayMs', 900, 0, 600000),
   num('mood.behavior.maxDelayMs', 5500, 0, 600000),
   num('mood.behavior.firstDelayMs', 800, 0, 600000),
+
+  /* -------- pet（桌宠） -------- */
+  flag('pet.enabled', true, { editable: true, label: '桌宠事件服务', pageLabel: '桌宠事件服务', ui: true }),
+  int('pet.keepAliveMs', 25000, 0, 3600000, { editable: true, label: '桌宠 SSE 保活间隔（ms）', ui: true }),
+  int('pet.historySize', 50, 0, 500, { editable: true, label: '桌宠保留最近事件数', ui: true }),
+  raw('pet.userPacksDir', '', { editable: true, page: true, label: '桌宠 DIY 角色包目录（留空 = <dataDir>/pet-packs；相对路径按 dataDir 解析）' }),
 
   /* -------- autoMemory -------- */
   flag('autoMemory.enabled', true, { editable: true, label: '自动记忆抽取', pageLabel: '自动记忆', ui: true, page: true }),
@@ -158,17 +173,67 @@ export const CONFIG_MANIFEST = [
   int('autoMemory.minChars', 4, 2, 100),
   int('autoMemory.maxInputChars', 4000, 200, 20000, { editable: true, label: '模型判断输入上限', ui: true }),
 
-  /* -------- embeddings -------- */
-  flag('embeddings.enabled', false, { editable: true, label: '向量检索', ui: true, page: true }),
-  e('embeddings.provider', 'enum', 'none', { values: ['none', 'local-hash', 'ollama', 'openai'], editable: true, label: '向量 provider', ui: true, page: true }),
-  raw('embeddings.endpoint', '', { editable: true, label: '向量 endpoint', ui: true, page: true }),
-  raw('embeddings.model', '', { editable: true, label: '向量 model', ui: true }),
-  raw('embeddings.apiKey', '', { editable: true, label: '向量 apiKey', ui: true }),
-  int('embeddings.dim', 256, 16, 4096, { editable: true, label: '向量维度', ui: true }),
-  num('embeddings.vectorWeight', 0.3, 0, 1, { editable: true, label: '向量权重（0–1）', ui: true }),
-  num('embeddings.minScore', 0.2, 0, 1, { editable: true, label: '向量最低相似度', ui: true }),
-  int('embeddings.batchSize', 16, 1, 128),
-  int('embeddings.timeoutMs', 15000, 1000, 120000),
+  /* -------- embeddings（真向量：Ollama / OpenAI 兼容；local-hash 只是词面哈希兜底） -------- */
+  // 总开关：embeddings.enabled。关掉 → provider 实际是 none，不调用任何 embedding 模型/本地哈希。
+  flag('embeddings.enabled', false, {
+    editable: true,
+    label: '向量检索（真语义）',
+    pageLabel: '向量检索（真语义）',
+    ui: true,
+    page: true,
+    hint: '总开关（保存即生效，不用重启）。打开后：来源选 ollama / OpenAI 兼容才占本机显存/CPU（local-hash 不联网、不占显存）；不需要时或想省资源时可手动关闭，关闭后不调用任何 embedding 模型，记忆检索和记忆真实化都按字面/关键词走。',
+  }),
+  e('embeddings.provider', 'enum', 'none', {
+    values: ['none', 'local-hash', 'ollama', 'openai'],
+    valueLabels: {
+      none: '不选（开着总开关时按 local-hash 兜底）',
+      'local-hash': 'local-hash（本地词面哈希，非语义）',
+      ollama: 'Ollama（本地 embedding 服务 /api/embed）',
+      openai: 'OpenAI 兼容（/v1/embeddings，远程或本机服务）',
+    },
+    editable: true,
+    label: '向量来源',
+    pageLabel: '向量来源',
+    ui: true,
+    page: true,
+    hint: '不配 = local-hash，只是词面哈希、不理解同义；配了真 embedding（Ollama / OpenAI 兼容 + 地址 + 模型名）后，同义改写才搭得上。',
+  }),
+  raw('embeddings.endpoint', '', {
+    editable: true,
+    label: '地址 URL',
+    pageLabel: '地址 URL',
+    ui: true,
+    page: true,
+    hint: 'Ollama 留空默认 http://127.0.0.1:11434；OpenAI 兼容填到 /v1（例：http://127.0.0.1:8790/v1）。',
+  }),
+  raw('embeddings.model', '', {
+    editable: true,
+    label: '模型名',
+    pageLabel: '模型名',
+    ui: true,
+    page: true,
+    hint: 'Ollama 填 pull 下来的模型名（如 bge-small-zh-v1.5）；OpenAI 兼容填服务端接受的 model。留空默认：Ollama=nomic-embed-text，OpenAI=text-embedding-3-small。',
+  }),
+  raw('embeddings.apiKey', '', {
+    editable: true,
+    label: 'API Key',
+    pageLabel: 'API Key',
+    ui: true,
+    page: true,
+    hint: '只有 OpenAI 兼容的远程接口要填；本机服务 / Ollama 留空即可。',
+  }),
+  int('embeddings.dim', 256, 16, 4096, {
+    editable: true,
+    label: '向量维度',
+    pageLabel: '向量维度',
+    ui: true,
+    page: true,
+    hint: 'local-hash 用这个维度；真模型的向量维度由模型返回决定（这里只进缓存 key）：bge-small-zh-v1.5=512、bge-m3=1024、nomic-embed-text=768。换模型时改这里并删掉 <dataDir>/truth-vec-cache.json。',
+  }),
+  num('embeddings.vectorWeight', 0.3, 0, 1, { editable: true, label: '向量权重（0–1）', ui: true, page: true, hint: '记忆检索里向量相似度占多大权重（0=只看关键词）。' }),
+  num('embeddings.minScore', 0.2, 0, 1, { editable: true, label: '向量最低相似度', ui: true, page: true, hint: '低于这个余弦相似度的纯向量命中不算（0–1）。' }),
+  int('embeddings.batchSize', 16, 1, 128, { editable: true, label: '批量大小', pageLabel: '批量大小', ui: true, page: true, hint: '一次送多少条文本去 embed（建向量索引时用）。' }),
+  int('embeddings.timeoutMs', 15000, 1000, 120000, { editable: true, label: '超时（毫秒）', pageLabel: '超时（毫秒）', ui: true, page: true, hint: '单次请求 embedding 服务的超时；超时/失败自动退回关键词检索，不报错。' }),
 
   /* -------- llm -------- */
   raw('llm.provider', '', { editable: true, label: '模型 provider（空=跟随宿主）', ui: true }),
@@ -188,7 +253,7 @@ export const CONFIG_MANIFEST = [
   raw('backup.dir', ''),
   int('backup.dbKeep', 7, 1, 100),
   int('backup.intervalMinutes', 1440, 5, 10080),
-  flag('tools.enabled', true, { editable: true, label: '模型工具（需重启生效）', ui: true, page: true, restart: true }),
+  flag('tools.enabled', true, { editable: true, label: '模型工具', ui: true, page: true }),
   raw('privacy.blocklistFile', '', { editable: true }),
   raw('privacy.blocklistDates', [], { editable: true }),
   raw('privacy.blocklistSessions', [], { editable: true }),
@@ -201,6 +266,9 @@ export const CONFIG_MANIFEST = [
   raw('modules.tools.enabled', true),
   raw('modules.mood.enabled', true),
   raw('modules.orchestration.enabled', true),
+  raw('modules.writing.enabled', true),
+  raw('modules.parallel.enabled', true),
+  raw('modules.pet.enabled', true),
   flag('settingsUi.enabled', true),
   raw('settingsUi.host', '127.0.0.1'),
   int('settingsUi.port', 4390, 0, 65535),
@@ -236,6 +304,7 @@ const MODULE_SECTION = {
   mood: 'mood',
   'auto-memory': 'autoMemory',
   selfupdate: 'selfUpdate',
+  pet: 'pet',
 };
 
 const SCHEMA_TYPE = { boolOn: 'boolean', boolOff: 'boolean', int: 'number', num: 'number', str: 'string', strFallback: 'string', enum: 'string', raw: 'string' };
@@ -263,6 +332,11 @@ export function settingsFields(kind = 'panel') {
       label: kind === 'page' && entry.pageLabel ? entry.pageLabel : entry.label || entry.key,
       type: entry.type === 'boolOn' || entry.type === 'boolOff' ? 'bool' : entry.type === 'int' || entry.type === 'num' ? 'num' : 'str',
       restart: !!entry.restart,
+      hint: entry.hint || '',
+      // enum 字段给下拉选项（中文名来自 valueLabels）；没有 valueLabels 就用原值
+      ...(entry.type === 'enum'
+        ? { choices: entry.values.map((value) => ({ value, label: (entry.valueLabels && entry.valueLabels[value]) || value })) }
+        : {}),
     }));
 }
 

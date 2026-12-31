@@ -73,7 +73,7 @@ test('host: apply 注册提示段/上下文/工具；事件驱动可召回；卸
   const fake = fakeCtx();
   try {
     apply(fake.ctx, { dataDir: dir, settingsUi: { enabled: false } });
-    assert.equal(fake.tools.size, 31); // 24 个原有工具（含 guizhou_mood）+ 7 个编排增强工具（0.2 guizhou_orch_*）
+    assert.equal(fake.tools.size, 40); // 24 个原有工具（含 guizhou_mood）+ 7 个编排增强工具（0.2 guizhou_orch_*）+ 9 个写作工具（whale_write_*）
     assert.ok(fake.sections.has('guizhou:persona'));
     assert.ok(fake.contexts.has('guizhou:memory-index'), '主题索引默认放动态上下文（不动系统提示前缀）');
     assert.equal(fake.contexts.get('guizhou:memory-index').order, 850);

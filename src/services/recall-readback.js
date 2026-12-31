@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { fmtTime, normalizeSpace, todayKey, truncate } from '../util/text.js';
+import { todayKey } from '../util/text.js';
 
 /** 今日切片里要剔掉的噪音子串（2026-12-28 重写清洗链时改了顺序）。 */
 const DIGEST_NOISE = [
@@ -96,7 +96,8 @@ export class RecallReadback {
   dayBlockedNow(now = Date.now()) {
     try {
       if (this.recall.session?.blocklist?.dayBlocked) return this.recall.session.blocklist.dayBlocked(now);
-      if (this.retrieval?.blocklist?.dayBlocked) return this.retrieval.blocklist.dayBlocked(now);
+      // 原先写的是 this.retrieval（不存在，应为 recall.retrieval），这条兜底从来没生效过
+      if (this.recall.retrieval?.blocklist?.dayBlocked) return this.recall.retrieval.blocklist.dayBlocked(now);
     } catch {
       /* ignore */
     }
@@ -196,6 +197,8 @@ export class RecallReadback {
   buildFirstTurnReadback(owner, sid, { memoryOff = false } = {}) {
     const cfg = this.recall.config;
     const parts = [];
+    // 分层记忆模块停用时 recall.memory 为 null：按「记忆关着」处理，不注入任何记忆段
+    const memoryOn = !memoryOff && !!this.recall.memory;
     parts.push(`## 现在\n${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}`);
 
     let nowText = '';
@@ -220,11 +223,18 @@ export class RecallReadback {
       if (hot) parts.push(`## topic 热度（越用越热）\n${hot}`);
     }
 
-    const coreText = this.recall.memory?.getCore ? this.recall.memory.getCore(owner) : '';
-    parts.push(`## 记忆 · 主要工作\n${sectionOf(coreText, '主要工作') || '（没读到）'}`);
-    const rules = sectionOf(coreText, '干活时的硬规矩');
-    const rulesShown = cfg.readbackCoreRulesFull === true ? rules : rules.split('\n').filter((l) => l.startsWith('- ')).slice(0, 5).join('\n');
-    parts.push(`## 记忆 · 硬规矩\n${rulesShown}`);
+    let coreText = '';
+    if (memoryOn) {
+      try {
+        coreText = this.recall.memory?.getCore ? this.recall.memory.getCore(owner) || '' : '';
+      } catch {
+        coreText = '';
+      }
+      parts.push(`## 记忆 · 主要工作\n${sectionOf(coreText, '主要工作') || '（没读到）'}`);
+      const rules = sectionOf(coreText, '干活时的硬规矩');
+      const rulesShown = cfg.readbackCoreRulesFull === true ? rules : rules.split('\n').filter((l) => l.startsWith('- ')).slice(0, 5).join('\n');
+      parts.push(`## 记忆 · 硬规矩\n${rulesShown}`);
+    }
 
     const diaryRaw = this.readDiaryRaw();
     let chunks = null;
@@ -242,7 +252,7 @@ export class RecallReadback {
     }
 
     if (chunks?.recent) parts.push(`## 最近会话摘要\n${chunks.recent}`);
-    if (!memoryOff && this.recall.memory?.renderIndex) {
+    if (memoryOn && this.recall.memory?.renderIndex) {
       try {
         const topicsText = this.recall.memory.renderIndex(owner, Math.min(800, Number(cfg.maxTotalChars) || 1200) / 2);
         if (topicsText) parts.push(`## 记忆主题\n${topicsText}`);
@@ -250,7 +260,7 @@ export class RecallReadback {
         /* ignore */
       }
     }
-    if (!memoryOff && this.recall.moodProvider) {
+    if (memoryOn && this.recall.moodProvider) {
       try {
         const mood = this.recall.moodProvider();
         const moodText = mood && typeof mood.renderReadback === 'function' ? mood.renderReadback(owner) : '';

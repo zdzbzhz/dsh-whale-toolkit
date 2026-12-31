@@ -43,12 +43,13 @@ async function callTool(tools, name, args = {}, agent = { session: { id: 'sess-1
   return res?.result;
 }
 
-function fakeSubagents({ rootSelf = true, providers = ['spawn'], failFirstDup = false } = {}) {
+function fakeSubagents({ rootSelf = true, providers = ['spawn'], failFirstDup = false, depthCap = null } = {}) {
   const calls = [];
   let dupCount = 0;
   return {
     calls,
     providers: new Map(providers.map((p) => [p, {}])),
+    ...(depthCap === null ? {} : { resolveMaxDepth: () => depthCap }),
     rootOf(agent) {
       return rootSelf ? agent : { session: { id: 'root-other' } };
     },
@@ -462,7 +463,7 @@ test('编排：模块启动、7 个 guizhou_orch_* 工具、停用降级、落�
 
     const tools = buildTools(app, {});
     const defs = Object.values(tools);
-    assert.equal(defs.length, 31); // 24 个原有 + 7 个编排
+    assert.equal(defs.length, 40); // 24 个原有 + 7 个编排 + 9 个写作
     for (const name of [
       'guizhou_orch_create',
       'guizhou_orch_plan',
@@ -633,15 +634,27 @@ test('编排：dispatch 自动派发（假 subagents 服务）· 不重复派 ·
     const none = await callTool(tools, 'guizhou_orch_dispatch', { orchId: 'orch-1', mode: 'auto' });
     assert.match(none, /没有新的可派任务/);
 
-    // 子代理（rootOf != agent）→ 不嵌套，降级为指令 + Team 已开启提示
+    // 子代理（深度 1）也能自动派发：不再要求是树根；maxDepth = 当前深度 + 1 = 2
+    // （真实 DSH 的 startActivation 只校验 parent 是 exact live agent，宿主自带 subagent 工具也是这么传的）
     const nestedSvc = fakeSubagents({ rootSelf: false });
     const nestedTools = buildTools(app, { subagents: nestedSvc, agentTeams: { isEnabled: () => true } });
     await callTool(nestedTools, 'guizhou_orch_create', { goal: '另一个活', tasks: [{ id: 't1', title: '写代码', role: 'coder' }] });
-    const nested = await callTool(nestedTools, 'guizhou_orch_dispatch', { orchId: 'orch-2', taskId: 't1', mode: 'auto' });
-    assert.match(nested, /没自动派成：只有 Lead（子代理树根）能自动派发/);
+    const childAgent = { session: { id: 'sess-child', header: { delegationDepth: 1 } } };
+    const nested = await callTool(nestedTools, 'guizhou_orch_dispatch', { orchId: 'orch-2', taskId: 't1', mode: 'auto' }, childAgent);
+    assert.match(nested, /已自动派发 subagent coder-t1/);
     assert.match(nested, /Team 模式：已开启/);
-    assert.match(nested, /给 Lead 的操作指令/);
-    assert.equal(nestedSvc.calls.length, 0);
+    assert.equal(nestedSvc.calls.length, 1);
+    assert.equal(nestedSvc.calls[0].parent.session.id, 'sess-child');
+    assert.equal(nestedSvc.calls[0].maxDepth, 2);
+
+    // 深度到宿主上限（resolveMaxDepth 给 1，当前就是深度 1）→ 不再硬派，降级并写明原因
+    const cappedSvc = fakeSubagents({ depthCap: 1 });
+    const cappedTools = buildTools(app, { subagents: cappedSvc });
+    await callTool(cappedTools, 'guizhou_orch_create', { goal: '深度上限', tasks: [{ id: 't1', title: '写', role: 'coder' }] });
+    const capped = await callTool(cappedTools, 'guizhou_orch_dispatch', { orchId: 'orch-3', taskId: 't1', mode: 'auto' }, childAgent);
+    assert.match(capped, /宿主的子代理深度上限 1 已到（当前深度 1）/);
+    assert.match(capped, /给 Lead 的操作指令/);
+    assert.equal(cappedSvc.calls.length, 0);
 
     // 名字冲突（DUPLICATE_AGENT_NAME）→ 自动换 -2 再试
     const dupSvc = fakeSubagents({ failFirstDup: true });
@@ -699,7 +712,7 @@ test('编排：经 apply() 注册的工具能拿到宿主 subagents 服务并自
   };
   apply(ctx, { dataDir: dir, settingsUi: { enabled: false } });
   try {
-    assert.equal(tools.size, 31);
+    assert.equal(tools.size, 40);
     const agent = { session: { id: 'sess-real', header: {} } };
     const created = (await tools.get('guizhou_orch_create').execute({ goal: 'g', tasks: [{ id: 'a', title: 'A', role: 'coder' }] }, { agent })).result;
     assert.match(created, /派发模式：指令 \+ 状态跟踪，可自动派发/);

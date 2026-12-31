@@ -101,6 +101,17 @@ export class ModuleRegistry {
     }
   }
 
+  /** 模块状态变化通知（tools 用它做功能开关→工具表同步）。 */
+  notify(id) {
+    try {
+      if (typeof this.bus?.emit === 'function') {
+        this.bus.emit('module/changed', { id, state: this.entries.get(id)?.state ?? null });
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
   startAll() {
     const failed = [];
     const seen = new Set();
@@ -160,6 +171,7 @@ export class ModuleRegistry {
     if (typeof out.stop === 'function') entry.disposers.push(out.stop);
     entry.state = 'started';
     this.saveState(id, 'started', true, moduleConfig);
+    this.notify(id);
   }
 
   moduleDir(id) {
@@ -265,6 +277,7 @@ export class ModuleRegistry {
     entry.ctx = null;
     entry.state = 'stopped';
     this.saveState(id, 'stopped', entry.enabled, entry.moduleConfig);
+    this.notify(id);
   }
 
   enable(id) {
@@ -275,12 +288,14 @@ export class ModuleRegistry {
     if (entry.manifest.required) {
       if (entry.state !== 'started') this.start(id);
       this.saveState(id, 'started', true, entry.moduleConfig);
+      this.notify(id);
       this.restoreCascadeStopped();
       return;
     }
     if (entry.state === 'disabled' || entry.state === 'installed') entry.state = 'enabled';
     this.saveState(id, entry.state === 'started' ? 'started' : 'enabled', true, entry.moduleConfig);
     if (entry.state !== 'started') this.start(id);
+    this.notify(id);
     this.restoreCascadeStopped();
   }
 
@@ -319,6 +334,7 @@ export class ModuleRegistry {
     entry.state = 'disabled';
     this.cascadeStopped.delete(id);
     this.saveState(id, 'disabled', false, entry.moduleConfig);
+    this.notify(id);
   }
 
   uninstall(id, { removeData = false } = {}) {

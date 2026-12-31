@@ -45,7 +45,7 @@ test('recall: 第一轮带读回 + 跨会话片段；第二轮不再重复读回
   }
 });
 
-test('recall: 群聊/子会话不注入；无结果就空着', () => {
+test('recall: 群聊默认并入主 owner 参与注入（不必手动配）；子会话不注入；无结果就空着', () => {
   const { app, cleanup } = makeApp();
   try {
     const session = app.get('session');
@@ -53,9 +53,11 @@ test('recall: 群聊/子会话不注入；无结果就空着', () => {
     const sA = makeSession('session-a');
     addTurn(session, sA, 1, 1, '关于贵阳出差的具体安排', '好的，记下了。');
 
+    app.get('memory').setNow('local', '主 owner 在聊贵阳出差');
     const group = makeSession('onebot-group-30001-abc');
     injector.onInboxClaimed({ agent: agentOf(group), message: userMsg('还记得贵阳出差吗'), turn: 1 });
-    assert.equal(injector.render(agentOf(group)), '');
+    const gtext = injector.render(agentOf(group));
+    assert.match(gtext, /主 owner 在聊贵阳出差/, '群聊默认不跳过，并共享主 owner 的注入');
 
     const sub = makeSession('session-sub', { origin: 'subagent' });
     injector.onInboxClaimed({ agent: agentOf(sub), message: userMsg('还记得贵阳出差吗'), turn: 1 });

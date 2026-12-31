@@ -21,8 +21,10 @@ export function resolveOwner(session, config = {}) {
   }
   const group = GROUP_PATTERN.exec(id);
   if (group) {
+    // 群聊默认并入主 owner（fallback = ownerId，默认 local），不必再手动配 ownerMap 就能参与注入；
+    // 想把某个群隔离开（用独立 owner），在 ownerMap 里显式映射：ownerMap["qq-group:<群号>"] = "qq-group-<群号>"
     const mapped = map[`qq-group:${group[1]}`];
-    return { ownerId: String(mapped ?? `qq-group-${group[1]}`), kind: 'qq-group', externalId: group[1] };
+    return { ownerId: String(mapped ?? fallback), kind: 'qq-group', externalId: group[1] };
   }
   return { ownerId: fallback, kind: 'local', externalId: fallback };
 }

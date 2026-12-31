@@ -5,11 +5,8 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { ensureDir, atomicWrite, readText, safeName, exists } from '../util/fsx.js';
-import { newId } from '../util/misc.js';
-import { normalizeSpace, uniqueTerms, bigramSet, jaccard, sha1, snippetOf, truncate, fmtTime, todayKey } from '../util/text.js';
-import { replacePronoun } from './person.js';
-import { cosine } from './embeddings.js';
-import { DEFAULTS, parseJsonObject, metaOf, relatedOf, itemFromRow, tombstoneFromRow, EXPAND_SYSTEM_PROMPT, JUDGE_SYSTEM_PROMPT, DISTILL_SYSTEM_PROMPT } from './memory-helpers.js';
+import { normalizeSpace, truncate, fmtTime } from '../util/text.js';
+import { itemFromRow } from './memory-helpers.js';
 
 export const markdownMethods = {
   ownerDir(owner) {

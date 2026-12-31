@@ -1,0 +1,13 @@
+{
+  "schema": "whale-pet-packs/1",
+  "default": "example",
+  "packs": [
+    {
+      "id": "example",
+      "name": "示例 · 小团子",
+      "author": "鲸鱼工具箱",
+      "version": "1.0.0",
+      "description": "占位示例角色包（8 个表情），演示格式怎么填"
+    }
+  ]
+}

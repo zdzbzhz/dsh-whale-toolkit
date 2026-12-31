@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { makeApp } from './_helper.mjs';
 import { handleApi } from '../src/ui/settings-server.js';
@@ -149,5 +149,66 @@ test('生成的 helper：读 behavior.json（BOM/禁用/缺失）与 emoji 0/1/2
     assert.equal(mod.readGuizhouMoodBehavior(path.join(dir, 'nope.json')), null, '文件缺失 → null');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('onebot 可选补丁：--print 给现成片段（不写文件）；--detect 只读列出候选；部分补丁不重复插', () => {
+  const dir = fakeOnebot();
+  const outbound = path.join(dir, 'lib', 'outbound.js');
+  const helper = path.join(dir, 'lib', 'guizhou-mood.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gz-dsh-home-'));
+  try {
+    const helperText = execFileSync(process.execPath, [SCRIPT, '--print', 'helper'], { encoding: 'utf8' });
+    assert.ok(helperText.includes('export function readGuizhouMoodBehavior'));
+    assert.ok(helperText.includes('export function allowGuizhouProactive'));
+    const snippet = execFileSync(process.execPath, [SCRIPT, '--print', 'snippet'], { encoding: 'utf8' });
+    assert.ok(snippet.includes("import { readGuizhouMoodBehavior, applyGuizhouEmoji } from './guizhou-mood.js';"));
+    assert.ok(snippet.includes('guizhou-mood-patch:start'));
+    assert.ok(snippet.includes('applyGuizhouEmoji('));
+    assert.equal(fs.existsSync(helper), false, '--print 不写任何文件');
+
+    // 伪造一个 DSH_HOME/profiles/x/node_modules/dsh-onebot-qq，--detect 应当找到它，且不改文件
+    const fakeHome = path.join(home, 'profiles', 'desktop', 'node_modules', 'dsh-onebot-qq');
+    fs.mkdirSync(path.join(fakeHome, 'lib'), { recursive: true });
+    fs.copyFileSync(outbound, path.join(fakeHome, 'lib', 'outbound.js'));
+    fs.writeFileSync(path.join(fakeHome, 'package.json'), JSON.stringify({ name: 'dsh-onebot-qq', version: '0.9.15' }));
+    const original = fs.readFileSync(outbound, 'utf8');
+    const detected = JSON.parse(
+      execFileSync(process.execPath, [SCRIPT, '--detect'], { encoding: 'utf8', env: { ...process.env, DSH_HOME: home, GUIZHOU_MOOD_BEHAVIOR: '' } }),
+    );
+    const hit = detected.candidates.find((c) => path.resolve(c.dir) === path.resolve(fakeHome));
+    assert.ok(hit, '应自动检测到 dsh-onebot-qq');
+    assert.equal(hit.version, '0.9.15');
+    assert.equal(hit.patched, false);
+    assert.equal(hit.helper, false);
+    assert.equal(fs.readFileSync(path.join(fakeHome, 'lib', 'outbound.js'), 'utf8'), original, '--detect 只读');
+
+    // 不给 --onebot：stderr 里给出检测提示并退出 2
+    const none = spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8', env: { ...process.env, DSH_HOME: home } });
+    assert.equal(none.status, 2);
+    assert.ok(none.stderr.includes('本机找到的 dsh-onebot-qq') || none.stderr.includes('本机没自动找到'));
+
+    // 部分补丁：只留 split 段（去掉 emoji 标记）再 --apply → 不重复插 split、补齐 emoji 与缺失的 helper
+    run(['--onebot', dir, '--apply']);
+    const patched = fs.readFileSync(outbound, 'utf8');
+    const half = patched.replace(
+      /(\/\* guizhou-mood-patch:emoji \*\/ )const text = applyGuizhouEmoji\((.*), __gzMoodEmoji, textCount\);/,
+      'const text = $2;',
+    );
+    assert.notEqual(half, patched, '应能还原未打 emoji 的半补丁状态');
+    fs.writeFileSync(outbound, half, 'utf8');
+    fs.rmSync(helper, { force: true });
+    const fixed = run(['--onebot', dir, '--apply']);
+    assert.equal(fixed.changed, true);
+    assert.ok(fixed.notes.includes('split-block-present'));
+    assert.ok(fixed.notes.includes('emoji'));
+    const finalText = fs.readFileSync(outbound, 'utf8');
+    assert.equal((finalText.match(/guizhou-mood-patch:start/g) || []).length, 1, 'split 段不重复');
+    assert.equal((finalText.match(/guizhou-mood-patch:emoji/g) || []).length, 1);
+    assert.equal(fs.existsSync(helper), true, 'helper 缺失时应补写');
+    assert.equal(fixed.helperWritten, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });

@@ -1,16 +1,9 @@
-# 鲸鱼工具箱（dsh-whale-toolkit）v0.1.1
+# 鲸鱼工具箱（dsh-whale-toolkit）v0.2.0
 
 
-「鲸鱼工具箱」是一个本地优先的 DSH 插件：**人格核心 + 分层记忆 + 跨会话回忆注入 + 情绪（后台尺子）**，并带一个管理面板（DSH 设置页签 + 独立本机页）。
+「鲸鱼工具箱」是一个本地优先的 DSH 插件：**人格核心 + 分层记忆 + 跨会话回忆注入 + 情绪（后台尺子）+ 写作能力块 + 编排增强 + 并行会话窗口 + 桌宠**，并带一个管理面板（DSH 设置页签 + 独立本机页）。
 
-> 本目录 `guizhou-rewrite` 是按现有文档、测试与对外行为重新实现的一份（2026-12-27）。
-> 数据格式、配置键、工具名（`guizhou_*`）、设置面板 API 路径、`mood/behavior.json` 与发送层的协议，均与 0.5.1 兼容：
-> 指到同一个 `dataDir` 就能读写旧数据。线上 0.5.1 仍在原目录，本目录未启用、未改动 profile。
->
-> 说明：公开接口（模块划分、方法名、工具名、配置键、API 路径、输出文案、SQL 表结构）为了兼容沿用现有命名，
-> 所以与旧鲸鱼工具箱 0.5.1 在结构上有对应关系（不是完全无关的两份实现）；对早先的第三方插件
-> （dsh-session-recall、dsh-fish-memory、dsh-soul-md 等）的代码相似度已重新检查（2026-12-28），
-> 同源的人称规则集、今日流水清洗链与切换器 CSS 已按自己的写法重写；思路来源见下文「思路与来源」。
+> 变更记录见 [`CHANGELOG.md`](CHANGELOG.md)。0.2.0 新增：功能开关、记忆真实化、写作能力块（9 个工具）、桌宠（DSH 内浮层 + 独立窗口）、编排增强（7 个工具）、并行会话窗口；工具 40 个，测试 300 条。
 
 ## 目录
 
@@ -21,7 +14,7 @@ src/
   config.js               默认值、合并、归一化、白名单、config.json 持久化
   adapters/dsh.js         DSH ctx 适配（section / context / tool / session event / ctx.llm）
   core/                   事件总线、内部模块注册表
-  modules/builtins.js     11 个内置模块
+  modules/builtins.js     14 个内置模块
   services/
     persona.js            人格核心（md + frontmatter、版本、选卡、渲染、AI 改卡、按卡关记忆）
     memory.js             分层记忆（SQLite + Markdown、core.md、去重/取代/墓碑/归档、热度、检索、扩词/提炼、向量、备份）
@@ -41,16 +34,21 @@ src/
     memory-switch.js      逐会话记忆开关
     orchestration.js       0.2 编排增强：协作任务状态机（任务图/依赖/角色/写作用域/findings/轮次/日志）
     orchestration-dispatch.js  0.2 编排增强：下一步挑选、角色指令 prompt、自动派发（subagents）与降级
-  tools/definitions.js    31 个 guizhou_* 工具（原有 24 + 编排增强 7）
+    writing.js            0.2 写作能力块：写作体检/改法示范/迭代记录/文风档案（可选）/大纲模板/设定集/连续性检查/润色清单（纯规则，不调模型）
+    recall-truth.js       0.2 记忆真实化：回溯词自动查证 + 未命中明说 + 查后留痕
+    pet.js / pet-hub.js / pet-bridge.js / pet-desktop.js / pet-packs.js / pet-interact.js   0.2 桌宠：pack 加载与校验、SSE 推送、独立窗口拉起、点击互动→情绪
+  features.js             0.2 功能开关清单（设置「功能」页签 + GET /api/features 同源）
+  web/pet/packs/          桌宠形象包（公开版内置 example 示例包；其他形象包按 pet.schema.json 自建）
+  tools/definitions.js    40 个模型工具（31 个 guizhou_* + 9 个 whale_write_*）
   tools/groups/orchestration.js  编排增强工具组（guizhou_orch_*）
+  tools/groups/writing.js  写作工具组（whale_write_*）
   ui/                     settings-server.js（API + 本机页）、dsh-routes.js（/dsh-whale-toolkit）、settings.html
   storage/                SQLite 建表/封装、坏档隔离与 VACUUM INTO 备份
   util/                   文本、文件、frontmatter、互斥队列、日志
 client.js                 DSH Web 客户端：设置页签、插件配置页、会话标题栏切卡器、并行会话窗口（群聊式：子代理进度/回复按时间流 + 直接发言）
 scripts/                  回填、导入/迁移、读回对照、schema 校验
-docs/                     DETAIL.md、EMOTION.md、ONEBOT_MOOD.md（发送层对接）、ORCHESTRATION.md（0.2 编排增强）、PARALLEL.md（并行会话窗口）
-modules/                  可复制给子代理读的示例模块（drawing.md：画画模块示例）
-test/                     139 个测试（node:test）：128 条原有（含 13 条审查修复回归 + 3 条发送层对接 + 14 条编排增强）+ 11 条并行会话（parallel.test.mjs）
+docs/                     DETAIL.md、EMOTION.md、EMBEDDINGS.md、ONEBOT_MOOD.md（发送层对接）、ORCHESTRATION.md（0.2 编排增强）、PARALLEL.md（并行会话窗口）、TRUTH-FEEDBACK.md（记忆真实化反馈）、WRITING.md（写作模块）、WRITING_PRINCIPLES.md（写作原则库）、whale-write-workflow.md（体检→诊断→改→再审流程）、PET.md（桌宠）
+test/                     node:test 全量测试，含写作模块 26 条（writing.test.mjs：体检/改法示范/迭代记录/无样文润色等）
 ```
 
 ## 思路与来源
@@ -155,24 +153,54 @@ test/                     139 个测试（node:test）：128 条原有（含 13 
   logs/recall.log,status.json  召回日志与运行状态
   mood/behavior.json           情绪→发送层行为参数（不含分值/标签）
   modules/<id>/                模块私有数据
+  writing/<项目名>/             写作项目：critiques/（round-<n>.md、ledger.json、progress.md）/ style.json（可选）/ outline.md / bible.md / check.log
 ```
 
-## 工具（31 个模型工具）
+## 工具（40 个模型工具）
 
-`guizhou_memory_search / read / write / append / rewrite / supersede / delete / expand / distill / embed / now_set`、`guizhou_time`、`guizhou_core_read / append / rewrite`、`guizhou_cross_session_search`、`guizhou_persona_read / list / select`、`guizhou_soul_update`、`guizhou_traces`、`guizhou_update_check`、`guizhou_status`、`guizhou_mood`；0.2 新增 7 个编排工具 `guizhou_orch_create / plan / status / advance / review / dispatch / finish`。
+`guizhou_memory_search / read / write / append / rewrite / supersede / delete / expand / distill / embed / now_set`、`guizhou_time`、`guizhou_core_read / append / rewrite`、`guizhou_cross_session_search`、`guizhou_persona_read / list / select`、`guizhou_soul_update`、`guizhou_traces`、`guizhou_update_check`、`guizhou_status`、`guizhou_mood`；0.2 新增 7 个编排工具 `guizhou_orch_create / plan / status / advance / review / dispatch / finish`；0.2 写作能力块 9 个 `whale_write_critique / rewrite_hint / progress / style_learn / style_show / outline / bible / check / polish`。
 `guizhou_memory_append / rewrite` 对齐 soul-md：省略 topic 或 topic=core/core.md 作用于 core.md。`guizhou_mood` 只写事/情绪/来由/场景/动作，返回值不含任何数字。
 
-## 内置模块（11 个）
+## 写作能力块（whale_write_*，9 个工具）
 
-`storage`（必需）→ `persona` / `session` / `retrieval` / `memory`（提供 memory + archive）/ `recall`（提供 recall + traces）/ `tools` / `mood` / `auto-memory` / `selfupdate` / `orchestration`（0.2 编排增强，提供 orchestration）。停用不删数据；依赖被停用时拒绝启动。模块开关写 `config.json` 的 `modules.<id>.enabled` 与 `module` 表。
+写作提升 = **体检 → 诊断 → 改 → 再审**的教练循环：不内置样文（样文可选，版权顾虑）、不内置模型、不调用 LLM；需要模型判断的地方返回 `modelRequests`（`critique_semantic` / `rewrite_suggestion` / `continuity_review` / `polish_rewrite`）交给主会话。存储路径 `<dataDir>/writing/<项目名>/`（`critiques/`、`style.json`（可选）、`outline.md`、`bible.md`、`check.log`）。
 
-## 模块怎么用
+| 工具 | 干什么 |
+|---|---|
+| `whale_write_critique` | 写作体检：机械层 15 维（长句/节奏/重复词/重复字/套话口水词/形容词副词密度/对白占比/段落长度/连续同主语/同义重复/被动句/感叹号连用/视角标记/环境描写/AI 味·金句腔）→ 维度×发现（引原句+位置）；语义层（人物动机/场景/结构/逻辑硬伤）标【待评】交主会话，可用 `semantic` 回写；可选篇幅检查 `minChars`/`maxChars`/`targetChars`；写 `critiques/round-<n>.md` + `ledger.json` |
+| `whale_write_rewrite_hint` | 改法示范规则库：列类别 / 取该类原则+改法清单（删/换/拆/并/改视角/加动作/留潜台词/反衬/呼应/嵌/拆排比/删总结句/换口语…）+ 给 `quote` 生成 `rewrite_suggestion`（2–3 种改法 + 为什么更强）；不落盘 |
+| `whale_write_progress` | 迭代记录：对比多轮体检——每类第几轮出现、有无复发、上一轮 Top 修了没（已改写/已减轻/仍存在，带依据）、进步曲线；写 `critiques/progress.md` |
+| `whale_write_style_learn` | （可选）喂样文（`text` 或 `path`）→ 文风档案：句长分布、高频词、标点习惯、对白占比、人称、段落长度 → `style.json` |
+| `whale_write_style_show` | 读文风档案（没学过返回 `E_NOT_FOUND`，不影响其他工具） |
+| `whale_write_outline` | 按题材/字数生成大纲模板（只有结构 + 占位，不写正文）→ `outline.md` |
+| `whale_write_bible` | 设定集管理：角色 / 地点 / 时间线 / 关系 / 线索（`show` / `add` / `set` / `remove`）→ `bible.md` |
+| `whale_write_check` | 连续性检查（名字、时间线、线索冲突）→ 问题清单 + 追加 `check.log` + `modelRequests` |
+| `whale_write_polish` | 给润色清单（引原句 + 理由），不直接改写；没有 `style.json` 也能用，退化成通用规则 → `modelRequests` |
 
-`modules/` 目录放的是**给人/子代理读的示例模块**（目前有 `modules/drawing.md`，画画模块示例）。
+写作原则库见 [`docs/WRITING_PRINCIPLES.md`](docs/WRITING_PRINCIPLES.md)，流程与出错处理见 [`docs/whale-write-workflow.md`](docs/whale-write-workflow.md)，模块说明见 [`docs/WRITING.md`](docs/WRITING.md)。设置页（独立页与 DSH 内嵌）有「写作」页签，只读列出 `<dataDir>/writing/` 下的项目（`GET /api/writing`，含体检轮数/最近问题数/最近 Top3、文风摘要可选、文件），不调用模型。
 
-- 装在插件里：`modules/` 随插件目录一起分发，不需要注册工具、改配置或装依赖；不会被自动加载。
-- 怎么用：把对应的 md **复制出来**（或直接让子代理读插件目录里的这个路径）交给子代理/新会话当流程说明书即可；`drawing.md` 开头写明了「这是示例模块，照着改成你自己的角色/图」，里面的示例角色、目录、后端地址都要换成你自己的。
-- 模块只靠 Markdown 驱动：不写数据库、不调用模型、不改变插件行为。
+## 内置模块（14 个）
+
+`storage`（必需）→ `persona` / `session` / `retrieval` / `memory`（提供 memory + archive）/ `recall`（提供 recall + traces）/ `tools` / `mood` / `auto-memory` / `selfupdate` / `orchestration`（0.2 编排增强，提供 orchestration）/ `writing`（0.2 写作能力块）/ `parallel`（0.2 并行会话窗口）/ `pet`（0.2 桌宠）。停用不删数据；依赖被停用时拒绝启动。模块开关写 `config.json` 的 `modules.<id>.enabled` 与 `module` 表。
+
+## 功能开关（设置「功能」页签）
+
+`src/features.js` 是**单一来源**（`GET /api/features` 与设置页同源）：8 个用户可见开关——人格核心 / 分层记忆 / 跨会话回忆 / 情绪 / 编排增强 / 并行会话窗口 / 写作 / 桌宠。每个功能对应一个内部模块的 `modules.<id>.enabled`，开关走 `POST /api/modules/toggle`，写 `config.json`，重启保持。依赖停用时打开会返回中文报错（如关掉分层记忆后跨会话回忆仍能搜旧对话，但不再带记忆块）；工具按功能归属动态注册/撤下（`toolFeature` + `toolsFactory` 监听 `module/changed`）；关模块时对应提示段/上下文一起撤掉。
+
+## 记忆真实化（`memory.truth`）
+
+`src/services/recall-truth.js`：每轮从用户话里抽回溯词（上次/之前/那天/你说过/还记得/来着…），自动查**记忆 / 当天切片 / 跨会话原文**，注入时带日期 + 原话 + `[来源]`。没有回溯词、但明显是在问旧事的事实问句（如「窗框是什么材质」），和记录字面重合 ≥60% 且最多 2 个实字对不上时也隐式查一次；普通任务句不触发。时间词会翻对应天数的切片（昨晚/昨天、前天、前几天、上周）。
+
+命中分两档：**直接命中**（`[记忆]/[当天原文]/[会话原文]`）与**只沾边**（`[相关记录 · 未提到所问细节]`，明说「没有查到所问的那一项」，不许拿相关记录补细节）；都没查到时显式写「没有找到相关记录」，不许编。判定按「查询实字在记录原文里的重合度」：≥60% 且缺字 ≤2 为直接命中；≥30% 为只沾边；其余算没命中。
+
+轻量后验：回答里出现「你上次说过/那天…」但本轮回溯没命中 → trace 标 unverified；命中了但回答断言和查到的原话字面对不上（答非所问）→ 也标 unverified。每轮最多一次自动回溯、`truthMaxChars` 控字数（默认 800，实测注入平均约 140 字）。轨迹 `guizhou_traces(this_turn=true)` 可看「这一轮想起了什么」。`memory.truth`（默认开）/ `memory.truthMaxChars`（默认 800）可配置；评测脚本 `scripts/eval-memory-truth.mjs`（55 项：原 20 题 + 明显该想起 10 + 只沾边 10 + 扩展不存在 10 + 答后后验 2 + 普通任务 3；命中/误报/硬负例/未命中提示/后验漏报/耗时字数，零模型调用）。
+
+## 桌宠（`pet`）
+
+- **形象包**：`web/pet/packs/<id>/pet.json`（+ `sprites/`、`assets/`；`pet.schema.json` 是格式说明）；公开版内置 `example`（示例 · 小团子，CC0）一个包，想换形象按 schema 自己加包即可。
+- **DSH 页内浮层**：`client.js` 的 `PetOverlay`（`shell.overlay`），右侧固定、可拖动、点击穿透、思考/说话气泡；只显示**当前会话 + 子代理**，能按会话过滤（SSE `/dsh-whale-toolkit/pet/stream?follow=<会话>`；`/pet/agents`、`/pet/status`、`/pet/static/*`）。设置「桌宠」页签：显示/隐藏、形态、大小（默认关）。
+- **独立桌面窗口**（可选）：`whale-pet-window.exe`（Tauri，19.7 MB）——由 `POST /api/pet/desktop/open` 拉起（`--server <DSH origin> --follow <sessionId>`），右键/托盘隐藏；窗口自带渲染，与页内浮层共用同一份数据（同由宿主 SSE 推送）。
+- **功能开关**：设置「功能」页签的「桌宠」是真开关（`modules.pet.enabled`）。关掉后 pet 模块停用：`/pet/stream` 返回 503「桌宠模块未启用」、`/pet/agents` 为空、`POST /api/pet/desktop/open` 被拒、页内浮层隐藏（刷新页面后生效）；再打开恢复。细节见 `docs/PET.md`（格式、路由、配置）；公开版只内置 `example` 示例包，自制形象按 `pet.schema.json` 加包。
 
 ## 0.2 编排增强（多个子代理并行写码 + 共享任务板 + 互审）
 
@@ -248,8 +276,8 @@ test/                     139 个测试（node:test）：128 条原有（含 13 
 ## 脚本
 
 ```powershell
-& $node --test                                    # 139 个测试（128 原有 + 11 并行会话）
-& $node scripts/validate-tools.mjs <dsh 安装目录> # 31 个工具 schema（24 原有 + 7 编排；需要 DSH 的 dsh-tools；也可设 DSH_ROOT）
+& $node --test                                    # 300 个测试
+& $node scripts/validate-tools.mjs <dsh 安装目录> # 40 个工具 schema（24 原有 + 7 编排 + 9 写作；需要 DSH 的 dsh-tools；也可设 DSH_ROOT）
 & $node scripts/migrate-config.mjs --diary-file <日记文件> --today-dir <切片目录> [--dry-run]
 & $node scripts/backfill.mjs --dry-run            # 历史会话回填（只读会话日志）
 & $node scripts/import-handbook.mjs --file <手册.md> --dry-run
@@ -270,7 +298,7 @@ test/                     139 个测试（node:test）：128 条原有（含 13 
 ## 已知限制 / 边界
 
 - 0.2 编排增强的自动派发（`guizhou_orch_dispatch mode="auto"`）只在测试替身上验证过，未在真实 DSH 会话里实测 `ctx.subagents.startActivation()` 的 `exec.agent` parent 校验；任何一步不可用都会退回「指令 + 状态跟踪」模式并在输出里写明原因。任务板不与 DSH `team_task_*` 自动同步；子代理结束后不会自动回填任务状态（靠子代理自己调 `guizhou_orch_advance` / `guizhou_orch_review`，或 Lead 代调）。
-- 本次是重写版，**未在运行中的 DSH 启用/渲染验证**（Host 注入、slot、webServer 路由、客户端 bundle 都用测试替身验证）。
+- 0.2 起以本机 DSH 做日常运行验证；Host 注入、slot、webServer 路由、客户端 bundle 仍以测试替身 + 本机运行验证为主，未在其他 DSH 安装上逐一实测。
 - 向量融合只在工具/界面检索（`searchAsync`）生效；每轮自动注入仍走同步关键词路径。`local-hash` 是词面哈希向量，不是语义模型；真语义需配 ollama / OpenAI 兼容 embedding。新写入/改写的条目要再跑 `embedItems` / `guizhou_memory_embed` 才有向量。
 - 模型的扩词/提炼/自动判断依赖宿主 `ctx.llm`；模型给坏 JSON 时按「不记」处理。真实模型下效果未测。
 - 自更新的 `git` / `command` 会真的改插件目录（只在用户点按钮时执行）；`none` 模式只给指引。
@@ -282,4 +310,4 @@ test/                     139 个测试（node:test）：128 条原有（含 13 
 
 ## 许可
 
-MIT（`LICENSE`，版权行先留占位 `Copyright (c) 2026 <COPYRIGHT_HOLDER>`，名字待填写）。
+MIT（见 `LICENSE`，Copyright (c) 2026 醒梦）。

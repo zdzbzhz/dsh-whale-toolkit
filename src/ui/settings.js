@@ -103,6 +103,32 @@
     if (!val('#mood-owner')) $('#mood-owner').value = ownerDefault();
   }
 
+  /* ---------- 功能开关（人话；开关走 /api/modules/toggle） ---------- */
+  async function loadFeatures() {
+    const data = await api('/api/features');
+    const features = data.features || [];
+    $('#features-body').replaceChildren(...features.map((f) => {
+      const head = el('div', { style: 'flex:1;min-width:220px' },
+        el('b', {}, f.name), el('span', { class: 'muted' }, '　' + f.desc),
+        ...(f.hints || []).map((h) => el('div', { class: 'muted' }, h)));
+      const state = el('span', { class: 'chip' + (f.enabled ? ' on' : '') }, f.enabled ? '开' : '关');
+      const action = el('button', {
+        class: f.enabled ? 'flat' : 'go',
+        disabled: f.required ? 'disabled' : null,
+        onclick: async () => {
+          try {
+            const enabled = !f.enabled;
+            await api('/api/modules/toggle', { body: { id: f.id, enabled } });
+            toast(`${f.name}已${enabled ? '打开' : '关掉'}`);
+            await loadFeatures();
+            try { await loadStatus(); } catch (e) { /* ignore */ }
+          } catch (e) { toast(e.message, true); }
+        },
+      }, f.enabled ? '关掉' : '打开');
+      return el('div', { class: 'row', style: 'align-items:flex-start' }, state, head, action);
+    }));
+  }
+
   function renderModules(modules) {
     $('#status-modules').replaceChildren(el('table', {},
       el('thead', {}, el('tr', {}, el('th', {}, '模块'), el('th', {}, '状态'), el('th', {}, '版本'), el('th', {}, '说明'))),
@@ -196,6 +222,10 @@
     const threshold = Number(data.threshold) || 3;
     $('#mood-enabled').value = data.enabled ? 'true' : 'false';
     $('#mood-info').textContent = `${data.enabled ? '开' : '关'} · 阈值 ${threshold}`;
+    const autoCfg = (state.status && state.status.config && state.status.config.mood && state.status.config.mood.auto) || {};
+    if ($('#mood-auto-enabled')) $('#mood-auto-enabled').value = autoCfg.enabled !== false ? 'true' : 'false';
+    if ($('#mood-auto-usellm')) $('#mood-auto-usellm').value = autoCfg.useLlm !== false ? 'true' : 'false';
+    if ($('#mood-auto-max')) $('#mood-auto-max').value = String(autoCfg.maxPerDay == null ? 20 : autoCfg.maxPerDay);
     $('#mood-summary').replaceChildren(
       ...[['主情绪', st.primary || '—'], ['副情绪', st.secondary || '—'], ['精力', st.energy || '—']].map(([label, text]) => el('div', { class: 'mood-lead' }, label, el('b', {}, text))),
     );
@@ -250,19 +280,75 @@
     return dotted.split('.').reduce((acc, key) => (acc && typeof acc === 'object' ? acc[key] : undefined), obj);
   }
 
+  function fieldNode(field, cfg) {
+    const { key, label, type, hint, choices } = field;
+    const value = readPath(cfg, key);
+    let node;
+    if (type === 'bool') {
+      node = el('select', { 'data-gz-key': key, 'data-gz-type': type }, el('option', { value: 'true' }, '开'), el('option', { value: 'false' }, '关'));
+      node.value = value ? 'true' : 'false';
+    } else if (Array.isArray(choices) && choices.length) {
+      node = el('select', { 'data-gz-key': key, 'data-gz-type': type }, ...choices.map((c) => el('option', { value: c.value }, c.label)));
+      node.value = value == null ? '' : String(value);
+    } else {
+      node = el('input', { 'data-gz-key': key, 'data-gz-type': type, type: type === 'num' ? 'number' : 'text', step: type === 'num' ? 'any' : null, value: value == null ? '' : String(value) });
+    }
+    node.setAttribute('data-gz-was', type === 'bool' ? (value ? 'true' : 'false') : String(value == null ? '' : value));
+    return el('label', { class: 'field' }, el('span', {}, label), node, hint ? el('span', { class: 'muted' }, hint) : null);
+  }
+
   function renderSettings() {
     if (!state.status) return;
     const cfg = state.status.config;
     const fields = state.settingsFields || [];
-    $('#settings-body').replaceChildren(el('div', { class: 'row' }, ...fields.map(({ key, label, type }) => {
-      const value = readPath(cfg, key);
-      const node = type === 'bool'
-        ? el('select', { 'data-gz-key': key, 'data-gz-type': type }, el('option', { value: 'true' }, '开'), el('option', { value: 'false' }, '关'))
-        : el('input', { 'data-gz-key': key, 'data-gz-type': type, type: type === 'num' ? 'number' : 'text', step: type === 'num' ? 'any' : null, value: value == null ? '' : String(value) });
-      if (type === 'bool') node.value = value ? 'true' : 'false';
-      node.setAttribute('data-gz-was', type === 'bool' ? (value ? 'true' : 'false') : String(value == null ? '' : value));
-      return el('label', { class: 'field' }, el('span', {}, label), node);
-    })));
+    const embFields = fields.filter((f) => f.key.startsWith('embeddings.'));
+    const otherFields = fields.filter((f) => !f.key.startsWith('embeddings.'));
+    $('#settings-body').replaceChildren(el('div', { class: 'row' }, ...otherFields.map((f) => fieldNode(f, cfg))));
+    const embBody = $('#emb-body');
+    if (embBody) embBody.replaceChildren(el('div', { class: 'row' }, ...embFields.map((f) => fieldNode(f, cfg))));
+  }
+
+  /* ---------- 桌宠形象包（诊断 / 刷新 / 复制示例 / 打开目录） ---------- */
+  const BAD_STYLE = 'color:var(--alert)';
+  function setPackMsg(text, bad) {
+    const msg = $('#pet-packs-msg');
+    if (!msg) return;
+    msg.className = 'muted';
+    msg.style.color = bad ? 'var(--alert)' : '';
+    msg.textContent = text;
+  }
+  function renderPetPacks(data) {
+    const dirs = (data && data.dirs) || {};
+    const counts = (data && data.counts) || {};
+    if ($('#pet-dir')) $('#pet-dir').textContent = '用户形象包目录：' + (dirs.user || '（未配置）');
+    if ($('#pet-counts')) $('#pet-counts').textContent = `内置 ${counts.builtin || 0} 个 / 用户 ${counts.user || 0} 个 / 无效 ${counts.invalid || 0} 个`;
+    const packs = (data && Array.isArray(data.packs)) ? data.packs : [];
+    const errors = (data && Array.isArray(data.errors)) ? data.errors : [];
+    const warns = (data && Array.isArray(data.warnings)) ? data.warnings : [];
+    const nodes = [];
+    for (const p of packs) {
+      nodes.push(el('div', {},
+        el('b', {}, (p.name || p.id) + '（' + p.id + '）'), ' ',
+        el('span', { class: 'muted' }, '[' + (p.source === 'builtin' ? '内置' : '用户') + ' · 能用' + (p.overrides ? ' · 覆盖了同名内置包' : '') + ']')));
+      for (const w of warns) {
+        if (w && w.source === p.source && w.id === p.id) for (const t of (w.warnings || [])) nodes.push(el('div', { class: 'muted' }, '· ' + t));
+      }
+    }
+    for (const e of errors) {
+      nodes.push(el('div', {}, el('b', {}, e.id), ' ', el('span', { style: BAD_STYLE }, '[' + (e.source === 'builtin' ? '内置' : '用户') + ' · 不行]')));
+      for (const t of (e.errors || [])) nodes.push(el('div', { style: BAD_STYLE }, '· ' + t));
+    }
+    if (!nodes.length) nodes.push(el('div', { class: 'muted' }, '还没有发现形象包'));
+    if ($('#pet-packs-list')) $('#pet-packs-list').replaceChildren(...nodes);
+  }
+  async function loadPetPacks() {
+    try {
+      const data = await api('/api/pet/packs');
+      renderPetPacks(data);
+      setPackMsg('', false);
+    } catch (e) {
+      setPackMsg('读形象包失败：' + e.message, true);
+    }
   }
 
   /* ---------- 召回 ---------- */
@@ -273,6 +359,33 @@
     if (!data.traces.length) $('#traces-out').textContent = '还没有轨迹';
   }
 
+  /* ---------- 写作 ---------- */
+  async function loadWriting() {
+    const data = await api('/api/writing');
+    $('#writing-root').textContent = data.root || '';
+    if (!data.projects.length) {
+      $('#writing-body').replaceChildren(el('span', {}, '还没有写作项目。在主会话里用 whale_write_critique 开始第一轮写作体检。'));
+      return;
+    }
+    const filesOf = (p) => [
+      p.files.critiques ? 'critiques/' : null,
+      p.files.ledger ? 'critiques/ledger.json' : null,
+      p.files.progress ? 'critiques/progress.md' : null,
+      p.files.styleJson ? 'style.json' : null,
+      p.files.outline ? 'outline.md' : null,
+      p.files.bible ? 'bible.md' : null,
+      p.files.checkLog ? 'check.log' : null,
+    ].filter(Boolean).join(' / ') || '—';
+    $('#writing-body').replaceChildren(el('table', {},
+      el('thead', {}, el('tr', {}, el('th', {}, '项目'), el('th', {}, '体检（教练循环）'), el('th', {}, '文风档案（可选）'), el('th', {}, '文件'))),
+      el('tbody', {}, data.projects.map((p) => el('tr', {},
+        el('td', {}, p.name),
+        el('td', {}, p.critique ? `${p.critique.rounds} 轮 · 最近第 ${p.critique.latestRound} 轮 ${p.critique.latestTotal} 个问题` : '还没体检'),
+        el('td', {}, p.style ? `句长均值 ${p.style.sentenceMean ?? '—'} 字 · 对白 ${Math.round((p.style.dialogueRatio || 0) * 100)}% · ${p.style.person || '—'}` : '未学（可选）'),
+        el('td', {}, filesOf(p)),
+      )))));
+  }
+
   /* ---------- 绑定 ---------- */
   $('#tabs').addEventListener('click', (event) => {
     const tab = event.target.getAttribute('data-tab');
@@ -280,9 +393,10 @@
     document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b === event.target));
     document.querySelectorAll('main section').forEach((s) => s.classList.toggle('active', s.id === 'tab-' + tab));
     const run = {
-      status: loadStatus, persona: () => loadCards().then(loadWorkspaces), memory: loadMemory, mood: loadMood,
+      status: loadStatus, features: () => loadFeatures(), persona: () => loadCards().then(loadWorkspaces), memory: loadMemory, mood: loadMood, pet: loadPetPacks,
       modules: () => loadStatus().then(renderModulesDone), settings: () => loadStatus().then(renderSettings),
       recall: () => loadStatus().then(loadTraces),
+      writing: () => loadWriting(),
     }[tab];
     if (run) run().catch((e) => toast(e.message, true));
   });
@@ -290,7 +404,19 @@
 
   $('#btn-backup').onclick = async () => { try { const r = await api('/api/backup', { body: {} }); toast('已备份：' + String(r.file).split(/[\\/]/).pop()); } catch (e) { toast(e.message, true); } };
   $('#btn-upd-check').onclick = async () => { try { const r = await api('/api/self-update/check', { body: {} }); $('#upd-out').style.display = 'block'; $('#upd-out').textContent = JSON.stringify(r, null, 2); } catch (e) { toast(e.message, true); } };
-  $('#btn-upd-run').onclick = async () => { try { const r = await api('/api/self-update/run', { body: {} }); $('#upd-out').style.display = 'block'; $('#upd-out').textContent = JSON.stringify(r, null, 2); } catch (e) { toast(e.message, true); } };
+  $('#btn-upd-run').onclick = async () => {
+    try {
+      let r = await api('/api/self-update/run', { body: {} });
+      // git / command 会真的改插件目录：第一次只拿到 needsConfirm 提示，用户确认后才带 confirm 再调一次
+      if (r && r.needsConfirm && window.confirm(`${r.message}\n\n${r.risk || ''}\n\n确定要执行吗？`)) {
+        r = await api('/api/self-update/run', { body: { confirm: true } });
+      }
+      $('#upd-out').style.display = 'block';
+      $('#upd-out').textContent = JSON.stringify(r, null, 2);
+    } catch (e) {
+      toast(e.message, true);
+    }
+  };
 
   $('#card-list').onchange = () => loadCard().catch((e) => toast(e.message, true));
   $('#card-reload').onclick = () => loadCards().catch((e) => toast(e.message, true));
@@ -356,6 +482,19 @@
 
   $('#mood-refresh').onclick = () => loadMood().catch((e) => toast(e.message, true));
   $('#mood-switch').onclick = async () => { try { await api('/api/mood/switch', { body: { ownerId: val('#mood-owner') || ownerDefault(), enabled: val('#mood-enabled') === 'true' } }); await loadMood(); } catch (e) { toast(e.message, true); } };
+  $('#mood-auto-save').onclick = async () => {
+    try {
+      const max = Number(val('#mood-auto-max'));
+      if (!Number.isFinite(max)) throw new Error('每天最多（条）不是数字');
+      await api('/api/settings', { body: { patch: {
+        'mood.auto.enabled': val('#mood-auto-enabled') === 'true',
+        'mood.auto.useLlm': val('#mood-auto-usellm') === 'true',
+        'mood.auto.maxPerDay': Math.max(0, Math.min(200, Math.round(max))),
+      } } });
+      await loadStatus(); await loadMood();
+      toast('自动情绪设置已保存');
+    } catch (e) { toast(e.message, true); }
+  };
   $('#mood-set-btn').onclick = async () => { try { await api('/api/mood/set', { body: { ownerId: val('#mood-owner') || ownerDefault(), emotion: val('#mood-set-emo'), value: Number(val('#mood-set-val')) } }); await loadMood(); } catch (e) { toast(e.message, true); } };
   $('#mood-energy-btn').onclick = async () => { try { await api('/api/mood/set', { body: { ownerId: val('#mood-owner') || ownerDefault(), energy: val('#mood-set-energy') } }); await loadMood(); } catch (e) { toast(e.message, true); } };
   $('#mood-sleep-btn').onclick = () => sendMood({ action: 'sleep', event: '睡了一觉', reason: '面板手记' });
@@ -381,6 +520,19 @@
     } catch (e) { toast(e.message, true); }
   };
 
+  if ($('#emb-test')) $('#emb-test').onclick = async () => {
+    const out = $('#emb-test-out');
+    out.textContent = '检测中…';
+    try {
+      const r = await api('/api/embeddings/test', { body: {} });
+      out.textContent = `来源 ${r.provider}${r.model ? ' / ' + r.model : ''} · ${r.dim} 维 · ${r.ms} ms`;
+      toast(`向量检测通过：${r.provider} · ${r.dim} 维`);
+    } catch (e) {
+      out.textContent = '检测失败：' + e.message;
+      toast(e.message, true);
+    }
+  };
+
   $('#rec-go').onclick = async () => {
     try {
       const params = new URLSearchParams({ ownerId: val('#rec-owner') || ownerDefault(), q: val('#rec-q'), limit: val('#rec-limit') || '5' });
@@ -390,6 +542,34 @@
     } catch (e) { toast(e.message, true); }
   };
   $('#traces-refresh').onclick = () => loadTraces().catch((e) => toast(e.message, true));
+  $('#writing-refresh').onclick = () => loadWriting().catch((e) => toast(e.message, true));
+
+  if ($('#pet-packs-refresh')) $('#pet-packs-refresh').onclick = async () => {
+    try {
+      const data = await api('/api/pet/packs/refresh', { body: {} });
+      renderPetPacks(data);
+      setPackMsg('已重新扫描形象包', false);
+    } catch (e) {
+      setPackMsg('刷新形象包失败：' + e.message, true);
+    }
+  };
+  if ($('#pet-packs-template')) $('#pet-packs-template').onclick = async () => {
+    try {
+      const r = await api('/api/pet/packs/template', { body: {} });
+      setPackMsg('已复制示例包：' + r.id + '，目录：' + r.dir + '。去改 pet.json 和里面的图片，改完点「刷新形象包」，再到 DSH 的「形态 / 皮肤」里选它。', false);
+      renderPetPacks(await api('/api/pet/packs'));
+    } catch (e) {
+      setPackMsg('复制示例包失败：' + e.message, true);
+    }
+  };
+  if ($('#pet-packs-open')) $('#pet-packs-open').onclick = async () => {
+    try {
+      const r = await api('/api/pet/packs/open-dir', { body: {} });
+      setPackMsg('已打开目录：' + r.dir, false);
+    } catch (e) {
+      setPackMsg('打开形象包目录失败：' + e.message, true);
+    }
+  };
 
   loadStatus()
     .then(async () => {

@@ -1,6 +1,8 @@
 /**
- * 可插拔向量 provider（默认关）：
- *   none / local-hash（本地词面哈希向量，非语义）/ ollama（/api/embed）/ openai（/embeddings）。
+ * 可插拔向量 provider（默认关；embeddings.enabled 是总开关）：
+ *   local-hash（本地词面哈希向量，非语义）/ ollama（/api/embed）/ openai（/embeddings 兼容）。
+ * 总开关关着 → provider 实际是 none，不调用任何 embedding 模型/服务（检索走关键词、真实化走字面）。
+ * 总开关开着但没选来源（provider=none/空）→ 按 local-hash 兜底（词面哈希，不联网）。
  * 网络失败/超时都返回 {ok:false}，检索自动退回关键词。
  */
 import { uniqueTerms } from '../util/text.js';
@@ -66,7 +68,9 @@ export function createEmbedder(config = {}, { fetchImpl = globalThis.fetch, logg
     timeoutMs: 15000,
     ...config,
   };
-  const provider = options.enabled ? String(options.provider || 'none') : 'none';
+  const requested = String(options.provider || 'none');
+  // 总开关开着但没选来源 → local-hash 兜底；总开关关掉 → none（一个模型/服务都不调）。
+  const provider = options.enabled ? (requested === 'none' || requested === '' ? 'local-hash' : requested) : 'none';
 
   async function embed(input) {
     const texts = (Array.isArray(input) ? input : [input]).map((t) => String(t ?? ''));
@@ -104,4 +108,17 @@ export function createEmbedder(config = {}, { fetchImpl = globalThis.fetch, logg
     options,
     embed,
   };
+}
+
+/** 是不是真语义模型（ollama / OpenAI 兼容）；local-hash 只是没配真模型时的本地兜底。 */
+export function isRealEmbeddingProvider(provider) {
+  return provider === 'ollama' || provider === 'openai';
+}
+
+/**
+ * 真模型配置时，语义匹配必须走真向量；local-hash 只在明确选了 local-hash（没配真模型）时兜底。
+ * 传入 embedder → 返回 true 表示“该用真向量”。
+ */
+export function useRealEmbedding(embedder) {
+  return !!(embedder && embedder.enabled && isRealEmbeddingProvider(String(embedder.provider || 'none')));
 }

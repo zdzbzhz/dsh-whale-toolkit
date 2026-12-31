@@ -19,7 +19,25 @@
 
 ## 二、数值怎么涨
 
-只由聊出来的事件驱动（模型调 `guizhou_mood` 或面板手记；没有随机 tick、没有场景骰子）。
+只由聊出来的事件驱动（模型调 `guizhou_mood`、面板手记，或 `mood.auto` 自动判断；没有随机 tick、没有场景骰子）。
+
+### 自动情绪事件（mood.auto）：情绪自己长出来
+
+不靠提醒模型「你该有情绪了」，也不改任何提示词：每轮聊完后，后台拿本轮对话判一次有没有值得记的情绪事件，有就按普通事件写进情绪库。
+
+- **怎么开**：默认就开（`mood.auto.enabled: true`）。**设置界面里直接有开关**：client 面板的「情绪」页签和独立设置页的「情绪」页各有「自动情绪事件」卡片（自动记录情绪 开/关、模型判断 开（多花一点 token）/关（规则兜底）、每天最多 条 + 保存按钮）；两套设置页的「参数」页也都有这三项（`mood.auto.enabled / useLlm / maxPerDay`，保存即生效、不用重启）。三个开关也都能在 `config.json` 里改：
+  - `mood.auto.enabled`：总开关，关掉就完全不判断、不调模型；
+  - `mood.auto.useLlm`：用模型判（默认开）。关掉 = 只走保守规则兜底，**零 token 花费**；
+  - `mood.auto.maxPerDay`：每天每个 owner 最多自动记几条（默认 20，超了当天不再判断）。
+  其它内部参数：`maxInputChars` 4000、`timeoutMs` 15000，一般不用动。
+- **什么时候跑**：`turn/end` 之后异步在后台跑（fire-and-forget），**不阻塞、不等待回复**；输入是本轮「用户说的话 + 我的回复」（事件里带 `reasoning/thinking` 的话也带上）。
+- **怎么判**：用现有 `llm.*` 同一套 provider/model，`maxTokens 220`、`temperature 0`，只让它输出一个 JSON：`{"has":false}` 或 `{"has":true,"emotion":"开心","intensity":"small","event":"一句话（最好带原话）","reason":"来由","cue":"被夸"}`。判的是「我」（助手）的情绪，不是用户的。模型输出坏了/超时/报错都不抛异常。
+- **兜底**：没配模型、`useLlm:false`、模型失败或超时 → 走保守规则（只认明确的被夸/被凶/被忽略说法，或回复里自己说出口的明显情绪），没命中就跳过；不报错、不打断回复。
+- **写库**：有事件 → `mood.record({ ownerId, sessionId, action:'event', emotion, intensity, event, reason, cue, source:'auto' })`。去重/耦合/衰减/记忆上色全部沿用 `record`（所以会自动写 behavior.json，并在 `mood.memoryColor` 开着时给记忆上色）。
+- **限额**：同一轮最多 1 条（`owner+session+turn` 内存去重 + inflight 防并发，`record` 自己的幂等键再兜一层）；每天每 owner 最多 `mood.auto.maxPerDay` 条，只数 `source='auto'` 的事件，普通手记/工具记的不占配额；调模型期间配额被别处写满会再核一次。
+- **不碰提示词（缓存安全）**：自动事件只写 `mood_event`、`behavior.json` 与 `record` 原有的记忆上色；**不往系统提示 / 人格核心 / recall 注入块里加任何字，不改任何 prompt 文本**；`mood.readback` 默认仍为 `false`，读回钩子不会被自动事件打开。
+- **花不花钱**：开了 `useLlm` 且宿主有模型可用时，每轮带文字对话结束后都会多一次小模型调用（约千字以内输入、最多 220 输出 token）；`useLlm:false` 或 `enabled:false` 完全不调模型，零花费。
+- **怎么停**：`mood.auto.enabled: false`（彻底不判断）；或只关 `mood.auto.useLlm: false` 退回规则兜底；或关情绪总开关 `mood.enabled: false`；改完即时生效，不用重启。之前已经记下的情绪事件不删。
 
 - 小事 `small` 基础 2，大事 `big` 基础 4（`mood.smallBase / bigBase`）；模型不写数。
 - 边际递减：`gain = 基础 × ((10 − 当前) / 10) ^ 0.7`，10 封顶。
@@ -97,7 +115,7 @@ mood_history(id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id TEXT, vals TEXT, ene
 ## 七、接口
 
 - **模型工具** `guizhou_mood`：`event / emotion / intensity(small|big) / reason / cue / action(event|coax|sleep|energy) / energy(精神|一般|困)`；返回值无数字。
-- **Host 服务（`app.get('mood')`）**：`getState · getMoodBehavior · record · setValue · setEnergy · events · history · renderReadback · searchSignal · summary · refresh · writeBehaviorFile`。
+- **Host 服务（`app.get('mood')`）**：`getState · getMoodBehavior · record · setValue · setEnergy · events · history · renderReadback · searchSignal · summary · refresh · writeBehaviorFile`；自动判断挂在 `mood.autoJudge`（`MoodAutoService`，`onTurnEnd(payload)` · `lastRun` · `llm`），`turn/end` 监听由 mood 模块工厂注册。
 - **HTTP**：`GET /api/mood?ownerId=&limit=&history=`、`GET /api/mood/behavior?ownerId=`、`POST /api/mood/event`、`POST /api/mood/set`、`POST /api/mood/switch`（写操作要 `x-guizhou-request: 1`）。
 - **读回钩子**：第一轮读回末尾 `## 最近的事`，每行 `时间 · 事件（情绪：来由）`，不带分值；`mood.readback` 默认关，低于阈值的事件不出现。
 - **检索**：`MemoryService.setMoodSignal` 接 `mood.searchSignal(owner)`；只影响排序，不改正文。
@@ -117,3 +135,4 @@ mood_history(id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id TEXT, vals TEXT, ene
 | `mood.readback / readbackLimit / readbackChars` | `false / 4 / 300` | 读回钩子 |
 | `mood.behavior.*` | 见上 | 行为参数基准 |
 | `mood.writeBehaviorFile / behaviorFile / refreshMinutes` | `true / '' / 5` | 行为文件 |
+| `mood.auto.enabled / useLlm / maxPerDay` | `true / true / 20` | 自动情绪事件：开关 / 用模型判断（关=规则兜底，零 token） / 每日配额（每 owner，只算 auto） |
